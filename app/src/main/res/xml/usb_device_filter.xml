@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CP210x (Silicon Labs) -->
+    <usb-device vendor-id="4292" />
+    <!-- CH34x (QinHeng) -->
+    <usb-device vendor-id="6790" />
+    <!-- FTDI -->
+    <usb-device vendor-id="1027" />
+    <!-- Espressif native USB (ESP32-S3/C3/S2 built-in USB-CDC) -->
+    <usb-device vendor-id="12346" />
+    <!-- Prolific -->
+    <usb-device vendor-id="1659" />
+</resources>

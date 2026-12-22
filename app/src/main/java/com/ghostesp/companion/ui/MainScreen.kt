@@ -1,0 +1,125 @@
+package com.ghostesp.companion.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import com.ghostesp.companion.serial.ConnectionState
+import com.ghostesp.companion.vm.GhostViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(vm: GhostViewModel) {
+    val state by vm.state.collectAsState()
+    val device by vm.device.collectAsState()
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text("GhostESP")
+                        Text(
+                            text = statusLine(state, device?.productName),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                },
+                actions = { ConnectionButton(state, vm::connect, vm::disconnect) },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    label = { Text("Commands") },
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
+                    label = { Text("Terminal") },
+                )
+            }
+        }
+    ) { inner ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(inner)
+        ) {
+            when (tab) {
+                0 -> CommandsScreen(vm, PaddingValues(0.dp))
+                1 -> TerminalScreen(vm, PaddingValues(0.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionButton(
+    state: ConnectionState,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    val (label, action) = when (state) {
+        ConnectionState.Connected -> "Disconnect" to onDisconnect
+        ConnectionState.Opening, ConnectionState.RequestingPermission -> "…" to {}
+        else -> "Connect" to onConnect
+    }
+    TextButton(onClick = { action() }) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusDot(state)
+            Text(label)
+        }
+    }
+}
+
+@Composable
+private fun StatusDot(state: ConnectionState) {
+    val color = when (state) {
+        ConnectionState.Connected -> Color(0xFF4CAF50)
+        ConnectionState.Opening, ConnectionState.RequestingPermission -> Color(0xFFFFC107)
+        ConnectionState.Error -> Color(0xFFF44336)
+        else -> Color(0xFF9E9E9E)
+    }
+    Canvas(modifier = Modifier.size(10.dp)) { drawCircle(color = color) }
+}
+
+private fun statusLine(state: ConnectionState, product: String?): String = when (state) {
+    ConnectionState.Connected -> "Connected · ${product ?: "USB serial"}"
+    ConnectionState.Opening -> "Opening…"
+    ConnectionState.RequestingPermission -> "Awaiting USB permission…"
+    ConnectionState.Error -> "Error"
+    ConnectionState.Disconnected -> "Disconnected — plug in your board and tap Connect"
+}
