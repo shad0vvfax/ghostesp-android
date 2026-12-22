@@ -18,7 +18,13 @@ import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.gps.PhoneGpsSource
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
+import com.ghostesp.companion.flash.EspRomFlasher
+import com.ghostesp.companion.flash.FlashState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
+import java.util.zip.ZipInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1001,6 +1007,134 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun appendLine(s: String) { appendLines(listOf(s)) }
+
+    // ---- Firmware flashing (ESP32-S3 ROM bootloader) ----
+
+    private val _flashState = MutableStateFlow<FlashState>(FlashState.Idle)
+    val flashState: StateFlow<FlashState> = _flashState.asStateFlow()
+
+    fun dismissFlashResult() {
+        val s = _flashState.value
+        if (s is FlashState.Done || s is FlashState.Error) _flashState.value = FlashState.Idle
+    }
+
+    /**
+     * Flash an image picked by the user (SAF content:// URI). Accepts either
+     * a raw `.bin` (written at offset 0) or a `.zip` artifact from the CI
+     * workflow (looks for `merged.bin` inside). Runs off the main thread.
+     */
+    fun startFlashFromUri(uri: Uri) {
+        if (_flashState.value !is FlashState.Idle && _flashState.value !is FlashState.Done && _flashState.value !is FlashState.Error) {
+            return
+        }
+        if (state.value != ConnectionState.Connected) {
+            _flashState.value = FlashState.Error("Not connected. Plug the board in and tap Connect first.")
+            return
+        }
+        _flashState.value = FlashState.Preparing("Reading image...")
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { loadFlashImage(uri) }
+                flashBytes(bytes, offset = 0)
+            } catch (t: Throwable) {
+                _flashState.value = FlashState.Error(t.message ?: "Unknown error loading image")
+            }
+        }
+    }
+
+    private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
+        val app = getApplication<Application>()
+        val started = System.currentTimeMillis()
+        try {
+            appendLine("! Flashing firmware (${bytes.size} bytes at offset 0x${offset.toString(16)})")
+            // Keep the IO pump paused for the whole flash so it doesn't
+            // race with our protocol reads.
+            withContext(Dispatchers.IO) {
+                serial.withExclusivePort { port ->
+                    val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
+                    _flashState.value = FlashState.Resetting
+                    flasher.resetToBootloader()
+                    _flashState.value = FlashState.Syncing
+                    flasher.sync()
+                    flasher.flashImage(
+                        image = bytes,
+                        offset = offset,
+                        onPhase = { phase ->
+                            _flashState.value = when (phase) {
+                                EspRomFlasher.Phase.Resetting -> FlashState.Resetting
+                                EspRomFlasher.Phase.Syncing -> FlashState.Syncing
+                                EspRomFlasher.Phase.Erasing -> FlashState.Erasing
+                                EspRomFlasher.Phase.Writing -> FlashState.Writing(0, bytes.size.toLong())
+                                EspRomFlasher.Phase.Finishing -> FlashState.Finishing
+                                EspRomFlasher.Phase.Done -> FlashState.Finishing
+                            }
+                        },
+                        onProgress = { written, total ->
+                            _flashState.value = FlashState.Writing(written, total)
+                        },
+                    )
+                    flasher.hardReset()
+                }
+            }
+            val took = System.currentTimeMillis() - started
+            _flashState.value = FlashState.Done(bytes.size.toLong(), took)
+            appendLine("! Flash complete: ${bytes.size} bytes in ${took / 1000}s. Device rebooted.")
+        } catch (t: Throwable) {
+            _flashState.value = FlashState.Error(t.message ?: "Flash failed")
+            appendLine("! Flash failed: ${t.message}")
+        }
+    }
+
+    private fun loadFlashImage(uri: Uri): ByteArray {
+        val resolver = getApplication<Application>().contentResolver
+        val name = runCatching {
+            resolver.query(uri, null, null, null, null)?.use { c ->
+                val nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && c.moveToFirst()) c.getString(nameIdx) else null
+            }
+        }.getOrNull().orEmpty()
+
+        resolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Could not open $name" }
+            val isZip = name.endsWith(".zip", ignoreCase = true)
+            return if (isZip) extractMergedBin(input) else input.readBytes()
+        }
+    }
+
+    private fun extractMergedBin(input: java.io.InputStream): ByteArray {
+        ZipInputStream(input).use { zip ->
+            var entry = zip.nextEntry
+            // Prefer merged.bin. Fall back to a .bin that looks like the full
+            // image (largest .bin in the zip).
+            var mergedBytes: ByteArray? = null
+            var fallbackBytes: ByteArray? = null
+            var fallbackName: String? = null
+            while (entry != null) {
+                val entryName = entry.name.substringAfterLast('/').lowercase()
+                if (!entry.isDirectory && entryName.endsWith(".bin")) {
+                    val buffer = ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val n = zip.read(chunk); if (n < 0) break
+                        buffer.write(chunk, 0, n)
+                    }
+                    val bytes = buffer.toByteArray()
+                    if (entryName == "merged.bin") {
+                        mergedBytes = bytes
+                        break
+                    } else if (fallbackBytes == null || bytes.size > fallbackBytes!!.size) {
+                        fallbackBytes = bytes
+                        fallbackName = entryName
+                    }
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+            return mergedBytes
+                ?: fallbackBytes
+                ?: throw IllegalArgumentException("Zip does not contain merged.bin or a flashable .bin")
+        }
+    }
 
     override fun onCleared() {
         super.onCleared()

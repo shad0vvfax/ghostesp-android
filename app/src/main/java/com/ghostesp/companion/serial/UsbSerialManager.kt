@@ -159,6 +159,38 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         _device.value = null
     }
 
+    /**
+     * Pause the async read pump and hand the raw [UsbSerialPort] to [block]
+     * for the duration of a synchronous operation (e.g. the ESP ROM flasher
+     * protocol which needs tight write/read pairings). The read pump is
+     * resumed on return, whether [block] succeeds or throws.
+     *
+     * The connection state is NOT changed; the UI stays "Connected" so the
+     * screen doesn't blink in and out around a flash.
+     */
+    fun <R> withExclusivePort(block: (UsbSerialPort) -> R): R {
+        val p = port ?: error("Not connected.")
+        val mgr = ioManager
+        mgr?.listener = null
+        mgr?.stop()
+        ioManager = null
+        try {
+            return block(p)
+        } finally {
+            if (port === p) {
+                val resumed = SerialInputOutputManager(p, this)
+                ioManager = resumed
+                executor.submit(resumed)
+            }
+        }
+    }
+
+    fun setDtrRts(dtr: Boolean, rts: Boolean) {
+        val p = port ?: return
+        runCatching { p.setDTR(dtr) }
+        runCatching { p.setRTS(rts) }
+    }
+
     fun send(line: String) {
         val p = port ?: run {
             emitError("Not connected.")
