@@ -51,10 +51,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ghostesp.companion.data.TrackingKind
 import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
 import com.ghostesp.companion.serial.ConnectionState
+import com.ghostesp.companion.ui.components.TrackingBanner
 import com.ghostesp.companion.vm.GhostViewModel
 import com.ghostesp.companion.vm.ParseMode
 
@@ -84,6 +86,11 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
         if (state != ConnectionState.Connected) {
             DisconnectedNotice()
         }
+
+        TrackingBanner(
+            vm = vm,
+            accept = setOf(TrackingKind.WifiAp, TrackingKind.WifiStation),
+        )
 
         when (tabIndex) {
             0 -> ApPane(vm, parseMode == ParseMode.Aps)

@@ -7,6 +7,9 @@ import com.ghostesp.companion.data.BleDevice
 import com.ghostesp.companion.data.BleKind
 import com.ghostesp.companion.data.BleSpamType
 import com.ghostesp.companion.data.GhostParser
+import com.ghostesp.companion.data.RssiSample
+import com.ghostesp.companion.data.TrackingKind
+import com.ghostesp.companion.data.TrackingTarget
 import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val MAX_LINES = 2000
+private const val MAX_RSSI_SAMPLES = 240
 
 enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt }
 
@@ -103,6 +107,13 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _bleSpamActive = MutableStateFlow<BleSpamType?>(null)
     val bleSpamActive: StateFlow<BleSpamType?> = _bleSpamActive.asStateFlow()
+
+    // Tracking state ───────────────────────────────────────────────────────
+    private val _tracking = MutableStateFlow<TrackingTarget?>(null)
+    val tracking: StateFlow<TrackingTarget?> = _tracking.asStateFlow()
+
+    private val _rssiSamples = MutableStateFlow<List<RssiSample>>(emptyList())
+    val rssiSamples: StateFlow<List<RssiSample>> = _rssiSamples.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -224,6 +235,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("! Track AP needs exactly one AP selected.")
             return
         }
+        val ap = _aps.value.firstOrNull { it.index == one }
+        beginTracking(
+            TrackingTarget(
+                kind = TrackingKind.WifiAp,
+                index = one,
+                label = "AP #$one${ap?.ssid?.let { " · $it" }.orEmpty()}",
+                subLabel = buildString {
+                    ap?.bssid?.let { append(it) }
+                    ap?.channel?.let { if (isNotEmpty()) append(" · "); append("ch $it") }
+                },
+            )
+        )
         viewModelScope.launch {
             send("select -a $one")
             delay(200)
@@ -237,11 +260,38 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("! Select a station first.")
             return
         }
+        val row = _stations.value.firstOrNull { it.index == sta }
+        beginTracking(
+            TrackingTarget(
+                kind = TrackingKind.WifiStation,
+                index = sta,
+                label = "STA #$sta · ${row?.mac ?: "?"}",
+                subLabel = buildString {
+                    row?.apBssid?.let { append("→ $it") }
+                    row?.channel?.let { if (isNotEmpty()) append(" · "); append("ch $it") }
+                },
+            )
+        )
         viewModelScope.launch {
             send("select -s $sta")
             delay(200)
             send("tracksta")
         }
+    }
+
+    private fun beginTracking(target: TrackingTarget) {
+        _rssiSamples.value = emptyList()
+        _tracking.value = target
+    }
+
+    fun stopTracking() {
+        val t = _tracking.value ?: return
+        when (t.kind) {
+            TrackingKind.WifiAp, TrackingKind.WifiStation -> send("stopscan")
+            TrackingKind.Ble -> send("bledetect -u")
+        }
+        _tracking.value = null
+        _bleFollowing.value = null
     }
 
     // ── BLE actions ────────────────────────────────────────────────────────
@@ -288,6 +338,20 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun followBle(index: Int) {
+        val row = BleMode.entries.firstNotNullOfOrNull { mode ->
+            _bleDevices.getValue(mode).value.firstOrNull { it.index == index }
+        }
+        beginTracking(
+            TrackingTarget(
+                kind = TrackingKind.Ble,
+                index = index,
+                label = "BLE #$index${row?.name?.let { " · $it" }.orEmpty()}",
+                subLabel = buildString {
+                    row?.mac?.let { append(it) }
+                    row?.vendor?.let { if (isNotEmpty()) append(" · "); append(it) }
+                },
+            )
+        )
         viewModelScope.launch {
             send("bledetect -t $index")
             _bleFollowing.value = index
@@ -297,6 +361,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     fun unfollowBle() {
         send("bledetect -u")
         _bleFollowing.value = null
+        if (_tracking.value?.kind == TrackingKind.Ble) _tracking.value = null
     }
 
     fun spoofAirtag(index: Int) {
@@ -341,7 +406,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun tryParse(newLines: List<String>) {
         when (_parseMode.value) {
-            ParseMode.None -> return
+            ParseMode.None -> {}
             ParseMode.Aps -> parseInto(newLines, apStaging, _aps) { GhostParser.parseApLine(it) }
             ParseMode.Stations -> parseInto(newLines, stationStaging, _stations) { GhostParser.parseStationLine(it) }
             ParseMode.BleAdv -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Advertiser)
@@ -349,6 +414,22 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             ParseMode.BleDetect -> parseBleInto(newLines, BleMode.Detected, BleKind.Tracker)
             ParseMode.BleFlippers -> parseBleInto(newLines, BleMode.Flippers, BleKind.Flipper)
             ParseMode.BleGatt -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Gatt)
+        }
+        if (_tracking.value != null) feedTracking(newLines)
+    }
+
+    private fun feedTracking(newLines: List<String>) {
+        val now = System.currentTimeMillis()
+        val add = mutableListOf<RssiSample>()
+        for (line in newLines) {
+            val r = GhostParser.parseRssiLine(line) ?: continue
+            add.add(RssiSample(now, r))
+        }
+        if (add.isEmpty()) return
+        _rssiSamples.update { prev ->
+            val combined = prev + add
+            if (combined.size <= MAX_RSSI_SAMPLES) combined
+            else combined.takeLast(MAX_RSSI_SAMPLES)
         }
     }
 

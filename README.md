@@ -13,6 +13,7 @@ Early scaffold — v0.1.0. Builds, connects, sends commands and prints the devic
 - Four tabs:
   - **Wi‑Fi** — one‑tap scan → select → attack. Runs `scanap` / `scansta`, parses `list -a` / `list -s` output into rows showing SSID, BSSID, RSSI bars, channel and security. Multi‑select APs, pick one station, then tap Deauth / Handshake + Deauth / Probe flood / Auth flood / Channel switch / EAPOL logoff / Bad msg / SAE flood. The app sends `select -a <csv>` followed by the matching `attack -x` for you. `trackap` / `tracksta` chain from the current selection too.
   - **BLE** — sub-modes for **Advertisers** (`blescan -adv` / `listadv`), **AirTags** (`blescan -a` / `list -airtags`), **Detected** (`bledetect` / `bledetect -l`), and **Flippers** (`blescan -f`). Each row shows name, MAC, RSSI bars, vendor and kind tag. From Detected you can **Follow** (`bledetect -t <idx>`) or **Spoof** (`bledetect -sp <idx>`, with a confirm dialog). A **BLE spam** panel at the bottom starts Apple / MS Swift Pair / Samsung / Google Fast Pair / random cycle, with an optional custom name (≤ 20 chars) and a rename shortcut while a spam is live.
+  - **Live RSSI tracking** — whenever `trackap`, `tracksta` or `bledetect -t` is running, a banner pins to the top of the matching tab showing the current dBm, a rolling sparkline (last ~240 samples, with faint guide lines at −50 / −70 / −85), and min / avg / max over the recent window. Walk toward or away from a target and watch the line move.
   - **Commands** — searchable catalog across categories (Wi‑Fi, BLE, Chameleon Ultra, Communication, SD Card, LED & RGB, GPS, Evil Portal, Printer / Cast, Capture, Beacon Spam, Attacks, Network Scanners, Shell / System, Misc). Tap a command to see description, usage, presets, and an editable command line; tap **Send** to run it.
   - **Terminal** — monospace scroll‑back of everything the board prints, plus a manual command input and history.
 - Auto‑open on USB attach: an intent filter launches the app when a known USB‑serial VID is plugged in.
@@ -39,8 +40,6 @@ The APK is written to `app/build/outputs/apk/debug/`. Install with `adb install`
 Many of GhostESP's features (deauth, beacon spam, BLE spam, portals, karma, DHCP starvation, SAE flood) are illegal to use against networks or devices you do not own or have explicit permission to test. This app is a convenience interface; it does not change what the firmware will do. **Use only on your own hardware and networks, or in an authorized lab environment.**
 
 ## Roadmap
-
-- Live RSSI graphs for `trackap` / `tracksta` and `bledetect -t`.
 - GPS map for `blewardriving` / `startwd`.
 - Wireshark PCAP streaming (`capture -wireshark`) over USB to a desktop companion.
 - Optional Wi‑Fi (HTTP) transport for GhostNet AP mode.

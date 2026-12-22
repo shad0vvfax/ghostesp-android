@@ -149,6 +149,25 @@ object GhostParser {
         }
     }
 
+    /**
+     * Extract an RSSI value from a streaming `trackap` / `tracksta` /
+     * `bledetect -t` line. Returns the dBm value in [-110, 0] or null.
+     *
+     * We require either the line to be short (tracker output tends to be
+     * terse) or to mention "dBm" / "rssi" to avoid picking up stray
+     * negative numbers from unrelated log lines.
+     */
+    fun parseRssiLine(raw: String): Int? {
+        val line = stripAnsi(raw).trim()
+        if (line.isBlank()) return null
+        val hasHint = line.length < 80 ||
+            line.contains("dBm", ignoreCase = true) ||
+            line.contains("rssi", ignoreCase = true)
+        if (!hasHint) return null
+        val v = rssiRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return v.takeIf { it in -110..0 }
+    }
+
     fun parseStationLine(raw: String): WifiStation? {
         val line = stripAnsi(raw).trimEnd()
         if (line.isBlank()) return null

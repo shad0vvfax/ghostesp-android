@@ -58,7 +58,9 @@ import androidx.compose.ui.unit.sp
 import com.ghostesp.companion.data.BleDevice
 import com.ghostesp.companion.data.BleKind
 import com.ghostesp.companion.data.BleSpamType
+import com.ghostesp.companion.data.TrackingKind
 import com.ghostesp.companion.serial.ConnectionState
+import com.ghostesp.companion.ui.components.TrackingBanner
 import com.ghostesp.companion.vm.BleMode
 import com.ghostesp.companion.vm.GhostViewModel
 import com.ghostesp.companion.vm.ParseMode
@@ -94,6 +96,8 @@ fun BleScreen(vm: GhostViewModel, padding: PaddingValues) {
                 )
             }
         }
+
+        TrackingBanner(vm = vm, accept = setOf(TrackingKind.Ble))
 
         BlePane(
             vm = vm,
