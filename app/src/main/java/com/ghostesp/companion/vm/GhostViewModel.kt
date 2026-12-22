@@ -66,6 +66,15 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val apStaging: MutableMap<Int, WifiAp> = linkedMapOf()
     private val stationStaging: MutableMap<Int, WifiStation> = linkedMapOf()
 
+    // Block aggregators: GhostESP emits each AP / station across several lines.
+    private val apBlockLines: MutableList<String> = mutableListOf()
+    private val stationBlockLines: MutableList<String> = mutableListOf()
+    private val blockStart = Regex("""^\s*\[(\d+)\]""")
+    private val continuationField = Regex(
+        """^\s*(SSID|BSSID|RSSI|Channel|Security|MAC|AP|STA(?:TION)?|VENDOR|KIND|TYPE|NAME)\s*[:=]""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val _aps = MutableStateFlow<List<WifiAp>>(emptyList())
     val aps: StateFlow<List<WifiAp>> = _aps.asStateFlow()
 
@@ -187,12 +196,14 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshAps() = startListing(ParseMode.Aps) {
         apStaging.clear()
+        apBlockLines.clear()
         _aps.value = emptyList()
         send("list -a")
     }
 
     fun refreshStations() = startListing(ParseMode.Stations) {
         stationStaging.clear()
+        stationBlockLines.clear()
         _stations.value = emptyList()
         send("list -s")
     }
@@ -575,8 +586,8 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private fun tryParse(newLines: List<String>) {
         when (_parseMode.value) {
             ParseMode.None -> {}
-            ParseMode.Aps -> parseInto(newLines, apStaging, _aps) { GhostParser.parseApLine(it) }
-            ParseMode.Stations -> parseInto(newLines, stationStaging, _stations) { GhostParser.parseStationLine(it) }
+            ParseMode.Aps -> feedApBlocks(newLines)
+            ParseMode.Stations -> feedStationBlocks(newLines)
             ParseMode.BleAdv -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Advertiser)
             ParseMode.BleAirtags -> parseBleInto(newLines, BleMode.AirTags, BleKind.AirTag)
             ParseMode.BleDetect -> parseBleInto(newLines, BleMode.Detected, BleKind.Tracker)
@@ -671,6 +682,77 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         is WifiStation -> x.index
         is BleDevice -> x.index
         else -> 0
+    }
+
+    private fun feedApBlocks(newLines: List<String>) {
+        var changed = false
+        for (raw in newLines) {
+            val line = raw.trimEnd()
+            if (blockStart.containsMatchIn(line)) {
+                if (flushApBlock()) changed = true
+                apBlockLines.add(line)
+            } else if (apBlockLines.isNotEmpty() &&
+                (line.startsWith(" ") || line.startsWith("\t") || continuationField.containsMatchIn(line))
+            ) {
+                apBlockLines.add(line)
+            } else if (apBlockLines.isNotEmpty() && line.isBlank()) {
+                if (flushApBlock()) changed = true
+            } else if (apBlockLines.isNotEmpty()) {
+                // Non-continuation line ends the block.
+                if (flushApBlock()) changed = true
+            }
+        }
+        // Opportunistic flush when enough labeled fields are present.
+        if (apBlockLines.any { continuationField.containsMatchIn(it) } &&
+            apBlockLines.joinToString(" ").contains(Regex("""(?i)channel\s*[:=]"""))
+        ) {
+            if (flushApBlock()) changed = true
+        }
+        if (changed) {
+            _aps.value = apStaging.values.sortedBy { it.index }
+            armParseTimeout()
+        }
+    }
+
+    private fun flushApBlock(): Boolean {
+        if (apBlockLines.isEmpty()) return false
+        val joined = apBlockLines.joinToString(" ") { it.trim() }
+        apBlockLines.clear()
+        val ap = GhostParser.parseApBlock(joined) ?: return false
+        apStaging[ap.index] = ap
+        return true
+    }
+
+    private fun feedStationBlocks(newLines: List<String>) {
+        var changed = false
+        for (raw in newLines) {
+            val line = raw.trimEnd()
+            if (blockStart.containsMatchIn(line)) {
+                if (flushStationBlock()) changed = true
+                stationBlockLines.add(line)
+            } else if (stationBlockLines.isNotEmpty() &&
+                (line.startsWith(" ") || line.startsWith("\t") || continuationField.containsMatchIn(line))
+            ) {
+                stationBlockLines.add(line)
+            } else if (stationBlockLines.isNotEmpty() && line.isBlank()) {
+                if (flushStationBlock()) changed = true
+            } else if (stationBlockLines.isNotEmpty()) {
+                if (flushStationBlock()) changed = true
+            }
+        }
+        if (changed) {
+            _stations.value = stationStaging.values.sortedBy { it.index }
+            armParseTimeout()
+        }
+    }
+
+    private fun flushStationBlock(): Boolean {
+        if (stationBlockLines.isEmpty()) return false
+        val joined = stationBlockLines.joinToString(" ") { it.trim() }
+        stationBlockLines.clear()
+        val st = GhostParser.parseStationBlock(joined) ?: return false
+        stationStaging[st.index] = st
+        return true
     }
 
     private fun parseBleInto(newLines: List<String>, mode: BleMode, defaultKind: BleKind) {

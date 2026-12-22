@@ -315,5 +315,77 @@ object GhostParser {
         return WifiStation(idx, mac, apMac, rssi, channel)
     }
 
-    private fun stripAnsi(s: String): String = s.replace(Regex("""\u001B\[[0-?]*[ -/]*[@-~]"""), "")
+    // ── Block-oriented parsing ─────────────────────────────────────────────
+    //
+    // GhostESP's `list -a` / `list -s` output is a multi-line block per entry:
+    //
+    //     [0] SSID: TPL-sfx-5,
+    //         BSSID: 92:07:1D:6E:36:C4,
+    //         RSSI: -64,
+    //         Channel: 10,
+    //
+    // The block parsers below take the lines of ONE entry (already aggregated
+    // by the ViewModel) joined with spaces and extract the fields by label.
+
+    fun parseApBlock(joined: String): WifiAp? {
+        val line = stripAnsi(joined).trim()
+        if (line.isBlank()) return null
+
+        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val bssid = Regex("(?i)\\bbssid\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+            ?.groupValues?.get(1)?.uppercase()
+            ?: macRegex.find(line)?.value?.uppercase()
+            ?: return null
+
+        val ssidRaw = Regex("(?i)\\bssid\\s*[:=]\\s*(.+?)(?=\\s*,\\s*(?:bssid|rssi|channel|security)|\\s*,?\\s*$)")
+            .find(line)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.trimEnd(',', '\'', '"')
+            ?.trim('\'', '"')
+        val ssid = when {
+            ssidRaw.isNullOrBlank() -> null
+            ssidRaw.equals("(Hidden)", ignoreCase = true) -> null
+            ssidRaw.equals("hidden", ignoreCase = true) -> null
+            ssidRaw.equals("(null)", ignoreCase = true) -> null
+            else -> ssidRaw
+        }
+
+        val rssi = Regex("(?i)\\brssi\\s*[:=]\\s*(-?\\d{1,3})").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+        val channel = Regex("(?i)\\bchannel\\s*[:=]\\s*(\\d{1,3})").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        val security = Regex("(?i)\\bsecurity\\s*[:=]\\s*([A-Za-z0-9/+\\-_]+)").find(line)
+            ?.groupValues?.get(1)?.uppercase()
+
+        return WifiAp(index = idx, ssid = ssid, bssid = bssid, rssi = rssi, channel = channel, security = security)
+    }
+
+    fun parseStationBlock(joined: String): WifiStation? {
+        val line = stripAnsi(joined).trim()
+        if (line.isBlank()) return null
+
+        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val macMatch = Regex("(?i)\\b(?:mac|sta(?:tion)?)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+            ?.groupValues?.get(1)
+        val apMatch = Regex("(?i)\\b(?:ap|bssid)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+            ?.groupValues?.get(1)
+
+        val macs = macRegex.findAll(line).map { it.value.uppercase() }.toList()
+        val mac = (macMatch ?: macs.getOrNull(0))?.uppercase() ?: return null
+        val apMac = (apMatch ?: macs.firstOrNull { it.uppercase() != mac })?.uppercase()
+
+        val rssi = Regex("(?i)\\brssi\\s*[:=]\\s*(-?\\d{1,3})").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+        val channel = Regex("(?i)\\bchannel\\s*[:=]\\s*(\\d{1,3})").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        return WifiStation(idx, mac, apMac, rssi, channel)
+    }
+
+    private fun stripAnsi(s: String): String = s
+        .replace(Regex("""\u001B\[[0-?]*[ -/]*[@-~]"""), "")
+        // Bare ANSI SGR sequences without the ESC byte (seen in GhostESP output
+        // when the leading \u001B is dropped by the display layer but the
+        // "[0;32m" style tail is still in the stream).
+        .replace(Regex("""\[\d+(?:;\d+)*m"""), "")
 }
