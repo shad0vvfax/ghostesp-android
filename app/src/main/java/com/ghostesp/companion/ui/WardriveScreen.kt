@@ -204,8 +204,13 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
                 onClick = { vm.setWdMode(GhostViewModel.WdMode.Ble) },
                 label = { Text("BLE") },
             )
+            FilterChip(
+                selected = wdMode == GhostViewModel.WdMode.Dual,
+                onClick = { vm.setWdMode(GhostViewModel.WdMode.Dual) },
+                label = { Text("Dual") },
+            )
             Text(
-                "one at a time (no PSRAM)",
+                "Dual needs PSRAM",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

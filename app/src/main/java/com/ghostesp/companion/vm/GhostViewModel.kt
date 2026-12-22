@@ -167,18 +167,22 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val _gpsSource = MutableStateFlow(GpsSource.Phone)
     val gpsSource: StateFlow<GpsSource> = _gpsSource.asStateFlow()
 
-    enum class WdMode { WiFi, Ble }
+    enum class WdMode { WiFi, Ble, Dual }
     private val _wdMode = MutableStateFlow(WdMode.WiFi)
     val wdMode: StateFlow<WdMode> = _wdMode.asStateFlow()
     fun setWdMode(mode: WdMode) {
         if (_wdMode.value == mode) return
         _wdMode.value = mode
         if (_wardrivingActive.value) {
-            // Restart wdstream in the new mode.
             send("wdstream stop")
-            val flag = if (mode == WdMode.WiFi) "-wifi" else "-ble"
-            send("wdstream start $flag -i 1000")
+            send("wdstream start ${wdModeFlags(mode)} -i 1000")
         }
+    }
+
+    private fun wdModeFlags(mode: WdMode): String = when (mode) {
+        WdMode.WiFi -> "-wifi"
+        WdMode.Ble -> "-ble"
+        WdMode.Dual -> "-wifi -ble"
     }
 
     private val _wdError = MutableStateFlow<String?>(null)
@@ -543,10 +547,9 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         if (_wardrivingActive.value) return
         _wardrivingActive.value = true
         _wdError.value = null
-        // Dual mode needs PSRAM, which the WROOM-1 variants lack. Drive one
-        // radio at a time; users switch via setWdMode().
-        val flag = if (_wdMode.value == WdMode.WiFi) "-wifi" else "-ble"
-        send("wdstream start $flag -i $intervalMs")
+        // Dual mode needs PSRAM. User picks mode via setWdMode(); the
+        // firmware returns WD:ERROR psram_required when it can't do dual.
+        send("wdstream start ${wdModeFlags(_wdMode.value)} -i $intervalMs")
         startGps()
     }
 
