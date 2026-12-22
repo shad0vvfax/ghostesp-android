@@ -1,5 +1,7 @@
 # GhostESP Android
 
+[![Build debug APK](https://github.com/shad0vvfax/ghostesp-android/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/shad0vvfax/ghostesp-android/actions/workflows/build.yml)
+
 Android companion app for an **ESP32‑S3 running [GhostESP](https://github.com/Spooks4576/Ghost_ESP) firmware**. Connects over **USB OTG serial** and exposes GhostESP's entire console command set behind a touch‑friendly Material 3 UI with a scrolling terminal.
 
 ## Status
@@ -29,6 +31,8 @@ Requires Android Studio Ladybug or newer (AGP 8.6+). First‑time project sync p
 ```
 
 The APK is written to `app/build/outputs/apk/debug/`. Install with `adb install` or sideload to your phone.
+
+GitHub Actions also builds a debug APK on every push to `main` and on manual dispatch — see the **Actions** tab, open the latest **Build debug APK** run, and download the `ghostesp-debug-apk` artifact.
 
 ## Hardware notes
 
