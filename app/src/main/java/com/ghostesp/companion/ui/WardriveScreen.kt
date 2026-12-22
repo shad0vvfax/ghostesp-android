@@ -61,6 +61,8 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     val trail by vm.gpsTrail.collectAsState()
     val obs by vm.observations.collectAsState()
     val gpsSource by vm.gpsSource.collectAsState()
+    val wdMode by vm.wdMode.collectAsState()
+    val wdError by vm.wdError.collectAsState()
     val context = LocalContext.current
 
     val exporter = rememberLauncherForActivityResult(
@@ -183,6 +185,44 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Radio:", style = MaterialTheme.typography.labelMedium)
+            FilterChip(
+                selected = wdMode == GhostViewModel.WdMode.WiFi,
+                onClick = { vm.setWdMode(GhostViewModel.WdMode.WiFi) },
+                label = { Text("Wi-Fi") },
+            )
+            FilterChip(
+                selected = wdMode == GhostViewModel.WdMode.Ble,
+                onClick = { vm.setWdMode(GhostViewModel.WdMode.Ble) },
+                label = { Text("BLE") },
+            )
+            Text(
+                "one at a time (no PSRAM)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (wdError != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "wdstream: ${wdError}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { vm.clearWdError() }) { Text("Dismiss") }
             }
         }
 

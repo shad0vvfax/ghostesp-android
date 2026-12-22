@@ -240,6 +240,58 @@ object GhostParser {
      *   "{\"type\":\"wifi\",\"bssid\":\"...\",\"ssid\":\"...\",\"rssi\":-45,\"ch\":6,\"lat\":37.1,\"lon\":-122.1}"
      */
     /**
+     * Parse a native `WD:AP` / `WD:BLE` line from GhostESP's wdstream.
+     * Example lines (SSID / name are hex-encoded UTF-8):
+     *   WD:AP ts=12345 bssid=AA:BB:CC:DD:EE:FF ssid_hex=48656C6C6F rssi=-45 ch=6 auth=WPA2 hidden=0
+     *   WD:BLE ts=12345 mac=AA:BB:CC:DD:EE:FF name_hex=4E616D65 rssi=-70 type=random mfg=4C00
+     */
+    fun parseWdstreamNative(raw: String): RawWdObservation? {
+        val line = stripAnsi(raw).trim()
+        val isAp = line.startsWith("WD:AP", ignoreCase = true)
+        val isBle = line.startsWith("WD:BLE", ignoreCase = true)
+        if (!isAp && !isBle) return null
+
+        val fields = line.substringAfter(' ', "").split(' ')
+            .mapNotNull {
+                val eq = it.indexOf('='); if (eq <= 0) null
+                else it.substring(0, eq).lowercase() to it.substring(eq + 1)
+            }.toMap()
+
+        val mac = (fields["bssid"] ?: fields["mac"])?.uppercase()?.takeIf {
+            macRegex.matches(it)
+        } ?: return null
+        val rssi = fields["rssi"]?.toIntOrNull()?.takeIf { it in -110..0 }
+        val channel = fields["ch"]?.toIntOrNull()
+        val auth = fields["auth"]?.uppercase()?.takeIf { it.isNotBlank() }
+        val hidden = fields["hidden"] == "1"
+        val nameHex = fields["ssid_hex"] ?: fields["name_hex"]
+        val name = nameHex?.let { decodeHexUtf8(it) }?.takeIf { it.isNotBlank() && !hidden }
+
+        return RawWdObservation(
+            tMs = System.currentTimeMillis(),
+            kind = if (isAp) ObservationKind.WifiAp else ObservationKind.Ble,
+            mac = mac,
+            name = name,
+            rssi = rssi,
+            channel = channel,
+            security = auth,
+        )
+    }
+
+    private fun decodeHexUtf8(hex: String): String? {
+        val clean = hex.trim()
+        if (clean.isEmpty() || clean.length % 2 != 0) return null
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(clean[i * 2], 16)
+            val lo = Character.digit(clean[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return runCatching { String(out, Charsets.UTF_8) }.getOrNull()
+    }
+
+    /**
      * Same as [parseWdstreamLine] but with lat/lon as the caller's business:
      * returns the device + radio fields, leaving GPS to be stamped by the VM
      * from phone-side fixes when the board itself has no GPS.

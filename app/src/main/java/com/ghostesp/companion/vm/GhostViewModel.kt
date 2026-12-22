@@ -166,6 +166,24 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     enum class GpsSource { Device, Phone }
     private val _gpsSource = MutableStateFlow(GpsSource.Phone)
     val gpsSource: StateFlow<GpsSource> = _gpsSource.asStateFlow()
+
+    enum class WdMode { WiFi, Ble }
+    private val _wdMode = MutableStateFlow(WdMode.WiFi)
+    val wdMode: StateFlow<WdMode> = _wdMode.asStateFlow()
+    fun setWdMode(mode: WdMode) {
+        if (_wdMode.value == mode) return
+        _wdMode.value = mode
+        if (_wardrivingActive.value) {
+            // Restart wdstream in the new mode.
+            send("wdstream stop")
+            val flag = if (mode == WdMode.WiFi) "-wifi" else "-ble"
+            send("wdstream start $flag -i 1000")
+        }
+    }
+
+    private val _wdError = MutableStateFlow<String?>(null)
+    val wdError: StateFlow<String?> = _wdError.asStateFlow()
+    fun clearWdError() { _wdError.value = null }
     fun setGpsSource(src: GpsSource) {
         if (_gpsSource.value == src) return
         _gpsSource.value = src
@@ -521,14 +539,14 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     // ── Wardriving ─────────────────────────────────────────────────────────
 
-    fun startWardriving(wifi: Boolean = true, ble: Boolean = true, intervalMs: Int = 1000) {
+    fun startWardriving(intervalMs: Int = 1000) {
         if (_wardrivingActive.value) return
         _wardrivingActive.value = true
-        val flags = buildList {
-            if (wifi) add("-wifi")
-            if (ble) add("-ble")
-        }.joinToString(" ")
-        send("wdstream start $flags -i $intervalMs")
+        _wdError.value = null
+        // Dual mode needs PSRAM, which the WROOM-1 variants lack. Drive one
+        // radio at a time; users switch via setWdMode().
+        val flag = if (_wdMode.value == WdMode.WiFi) "-wifi" else "-ble"
+        send("wdstream start $flag -i $intervalMs")
         startGps()
     }
 
@@ -732,17 +750,22 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private fun feedWardrive(newLines: List<String>) {
         val newObs = mutableListOf<WardriveObservation>()
         for (line in newLines) {
+            // Surface wdstream errors (psram_required, ble_unsupported, etc).
+            val trimmed = line.trim()
+            if (trimmed.startsWith("WD:ERROR", ignoreCase = true)) {
+                _wdError.value = trimmed.substringAfter("WD:ERROR").trim()
+                continue
+            }
             // Prefer a firmware-side fix when the Device source is in use.
             if (_gpsSource.value == GpsSource.Device) {
                 GhostParser.parseGpsLine(line)?.let { ingestFix(it) }
             }
-            // If the firmware line includes lat/lon, trust it; otherwise
-            // stamp the current fix (phone or device) when we have one.
-            val geo = GhostParser.parseWdstreamLine(line)
-            if (geo != null) {
-                newObs.add(geo)
-            } else {
-                val raw = GhostParser.parseWdstreamLineRaw(line) ?: continue
+            // 1) Native WD:AP / WD:BLE line (hex-encoded SSID/name).
+            // 2) Fallback: CSV/kv wdstream line WITH lat/lon.
+            // 3) Last fallback: raw CSV without GPS, stamp with current fix.
+            val raw = GhostParser.parseWdstreamNative(line)
+                ?: GhostParser.parseWdstreamLineRaw(line)
+            if (raw != null) {
                 val fx = _gpsFix.value ?: continue
                 newObs.add(
                     WardriveObservation(
@@ -757,6 +780,8 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                         lon = fx.lon,
                     )
                 )
+            } else {
+                GhostParser.parseWdstreamLine(line)?.let { newObs.add(it) }
             }
         }
         if (newObs.isNotEmpty()) {

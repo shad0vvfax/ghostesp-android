@@ -138,10 +138,11 @@ object CommandCatalog {
                 CommandPreset("JP", "setcountry JP"),
                 CommandPreset("World-safe 01", "setcountry 01"),
             )))
-        add(Command("wdstream", Category.WIFI, "Stream WiFi/BLE observations over serial for wardriving.",
+        add(Command("wdstream", Category.WIFI, "Stream WiFi/BLE observations over serial for wardriving. Dual needs PSRAM.",
             "wdstream start [-wifi] [-ble] [-i <ms>] [-ch auto|1|1,6,11] | stop | status",
             listOf(
-                CommandPreset("Start Wi-Fi+BLE", "wdstream start -wifi -ble"),
+                CommandPreset("Start Wi-Fi", "wdstream start -wifi -i 1000"),
+                CommandPreset("Start BLE", "wdstream start -ble -i 1000"),
                 CommandPreset("Status", "wdstream status"),
                 CommandPreset("Stop", "wdstream stop"),
             )))
