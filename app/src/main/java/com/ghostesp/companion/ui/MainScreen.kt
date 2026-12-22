@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
@@ -63,17 +64,23 @@ fun MainScreen(vm: GhostViewModel) {
                     selected = tab == 0,
                     onClick = { tab = 0 },
                     icon = { Icon(Icons.Default.GpsFixed, contentDescription = null) },
-                    label = { Text("Targets") },
+                    label = { Text("Wi-Fi") },
                 )
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
-                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                    label = { Text("Commands") },
+                    icon = { Icon(Icons.Default.Bluetooth, contentDescription = null) },
+                    label = { Text("BLE") },
                 )
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
+                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    label = { Text("Commands") },
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
                     icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
                     label = { Text("Terminal") },
                 )
@@ -87,8 +94,9 @@ fun MainScreen(vm: GhostViewModel) {
         ) {
             when (tab) {
                 0 -> TargetsScreen(vm, PaddingValues(0.dp))
-                1 -> CommandsScreen(vm, PaddingValues(0.dp))
-                2 -> TerminalScreen(vm, PaddingValues(0.dp))
+                1 -> BleScreen(vm, PaddingValues(0.dp))
+                2 -> CommandsScreen(vm, PaddingValues(0.dp))
+                3 -> TerminalScreen(vm, PaddingValues(0.dp))
             }
         }
     }

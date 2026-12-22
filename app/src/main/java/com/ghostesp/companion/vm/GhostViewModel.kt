@@ -3,6 +3,9 @@ package com.ghostesp.companion.vm
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ghostesp.companion.data.BleDevice
+import com.ghostesp.companion.data.BleKind
+import com.ghostesp.companion.data.BleSpamType
 import com.ghostesp.companion.data.GhostParser
 import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.data.WifiAttack
@@ -22,7 +25,9 @@ import kotlinx.coroutines.launch
 
 private const val MAX_LINES = 2000
 
-enum class ParseMode { None, Aps, Stations }
+enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt }
+
+enum class BleMode { Advertisers, AirTags, Detected, Flippers }
 
 class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -64,6 +69,40 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val parseMode: StateFlow<ParseMode> = _parseMode.asStateFlow()
 
     private var parseTimeoutJob: Job? = null
+
+    // BLE state ────────────────────────────────────────────────────────────
+    private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(
+        BleMode.Advertisers to linkedMapOf(),
+        BleMode.AirTags to linkedMapOf(),
+        BleMode.Detected to linkedMapOf(),
+        BleMode.Flippers to linkedMapOf(),
+    )
+    private val _bleDevices: Map<BleMode, MutableStateFlow<List<BleDevice>>> = mapOf(
+        BleMode.Advertisers to MutableStateFlow(emptyList()),
+        BleMode.AirTags to MutableStateFlow(emptyList()),
+        BleMode.Detected to MutableStateFlow(emptyList()),
+        BleMode.Flippers to MutableStateFlow(emptyList()),
+    )
+    fun bleDevicesFor(mode: BleMode): StateFlow<List<BleDevice>> = _bleDevices.getValue(mode).asStateFlow()
+
+    private val _bleSelected: Map<BleMode, MutableStateFlow<Int?>> = mapOf(
+        BleMode.Advertisers to MutableStateFlow(null),
+        BleMode.AirTags to MutableStateFlow(null),
+        BleMode.Detected to MutableStateFlow(null),
+        BleMode.Flippers to MutableStateFlow(null),
+    )
+    fun bleSelectedFor(mode: BleMode): StateFlow<Int?> = _bleSelected.getValue(mode).asStateFlow()
+
+    fun selectBle(mode: BleMode, index: Int?) { _bleSelected.getValue(mode).value = index }
+
+    private val _bleScanRunning = MutableStateFlow<BleMode?>(null)
+    val bleScanRunning: StateFlow<BleMode?> = _bleScanRunning.asStateFlow()
+
+    private val _bleFollowing = MutableStateFlow<Int?>(null)
+    val bleFollowing: StateFlow<Int?> = _bleFollowing.asStateFlow()
+
+    private val _bleSpamActive = MutableStateFlow<BleSpamType?>(null)
+    val bleSpamActive: StateFlow<BleSpamType?> = _bleSpamActive.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -205,6 +244,85 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ── BLE actions ────────────────────────────────────────────────────────
+
+    fun scanBle(mode: BleMode) {
+        _bleScanRunning.value = mode
+        val (parseMode, cmd) = when (mode) {
+            BleMode.Advertisers -> ParseMode.BleAdv to "blescan -adv"
+            BleMode.AirTags -> ParseMode.BleAirtags to "blescan -a"
+            BleMode.Detected -> ParseMode.BleDetect to "bledetect"
+            BleMode.Flippers -> ParseMode.BleFlippers to "blescan -f"
+        }
+        clearBle(mode)
+        _parseMode.value = parseMode
+        send(cmd)
+        armParseTimeout()
+    }
+
+    fun refreshBle(mode: BleMode) {
+        val (parseMode, cmd) = when (mode) {
+            BleMode.Advertisers -> ParseMode.BleAdv to "listadv"
+            BleMode.AirTags -> ParseMode.BleAirtags to "list -airtags"
+            BleMode.Detected -> ParseMode.BleDetect to "bledetect -l"
+            BleMode.Flippers -> ParseMode.BleFlippers to "listadv"
+        }
+        clearBle(mode)
+        _parseMode.value = parseMode
+        send(cmd)
+        armParseTimeout()
+    }
+
+    fun stopBle(mode: BleMode) {
+        _bleScanRunning.value = null
+        when (mode) {
+            BleMode.Detected -> send("bledetect -s")
+            else -> send("blescan -s")
+        }
+    }
+
+    fun clearBle(mode: BleMode) {
+        bleStaging.getValue(mode).clear()
+        _bleDevices.getValue(mode).value = emptyList()
+        _bleSelected.getValue(mode).value = null
+    }
+
+    fun followBle(index: Int) {
+        viewModelScope.launch {
+            send("bledetect -t $index")
+            _bleFollowing.value = index
+        }
+    }
+
+    fun unfollowBle() {
+        send("bledetect -u")
+        _bleFollowing.value = null
+    }
+
+    fun spoofAirtag(index: Int) {
+        viewModelScope.launch {
+            send("bledetect -sp $index")
+        }
+    }
+
+    fun stopSpoof() = send("stopspoof")
+
+    fun startBleSpam(type: BleSpamType, name: String? = null) {
+        val extra = name?.trim().takeUnless { it.isNullOrEmpty() }?.let { " -name \"$it\"" } ?: ""
+        send("blespam ${type.flag}$extra")
+        _bleSpamActive.value = type
+    }
+
+    fun renameBleSpam(name: String) {
+        if (name.isBlank()) return
+        send("blespam -name \"${name.trim()}\"")
+    }
+
+    fun stopBleSpam() {
+        send("blespam -s")
+        _bleSpamActive.value = null
+    }
+
     // ── Incoming / parsing ─────────────────────────────────────────────────
 
     private fun appendIncoming(chunk: String) {
@@ -224,30 +342,54 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private fun tryParse(newLines: List<String>) {
         when (_parseMode.value) {
             ParseMode.None -> return
-            ParseMode.Aps -> {
-                var changed = false
-                for (line in newLines) {
-                    val ap = GhostParser.parseApLine(line) ?: continue
-                    apStaging[ap.index] = ap
-                    changed = true
-                }
-                if (changed) {
-                    _aps.value = apStaging.values.sortedBy { it.index }
-                    armParseTimeout()
-                }
-            }
-            ParseMode.Stations -> {
-                var changed = false
-                for (line in newLines) {
-                    val st = GhostParser.parseStationLine(line) ?: continue
-                    stationStaging[st.index] = st
-                    changed = true
-                }
-                if (changed) {
-                    _stations.value = stationStaging.values.sortedBy { it.index }
-                    armParseTimeout()
-                }
-            }
+            ParseMode.Aps -> parseInto(newLines, apStaging, _aps) { GhostParser.parseApLine(it) }
+            ParseMode.Stations -> parseInto(newLines, stationStaging, _stations) { GhostParser.parseStationLine(it) }
+            ParseMode.BleAdv -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Advertiser)
+            ParseMode.BleAirtags -> parseBleInto(newLines, BleMode.AirTags, BleKind.AirTag)
+            ParseMode.BleDetect -> parseBleInto(newLines, BleMode.Detected, BleKind.Tracker)
+            ParseMode.BleFlippers -> parseBleInto(newLines, BleMode.Flippers, BleKind.Flipper)
+            ParseMode.BleGatt -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Gatt)
+        }
+    }
+
+    private fun <T : Any> parseInto(
+        newLines: List<String>,
+        staging: MutableMap<Int, T>,
+        sink: MutableStateFlow<List<T>>,
+        extractIndex: (T) -> Int = { getIndexOf(it) },
+        parser: (String) -> T?,
+    ) {
+        var changed = false
+        for (line in newLines) {
+            val item = parser(line) ?: continue
+            staging[extractIndex(item)] = item
+            changed = true
+        }
+        if (changed) {
+            sink.value = staging.values.sortedBy(extractIndex)
+            armParseTimeout()
+        }
+    }
+
+    private fun getIndexOf(x: Any): Int = when (x) {
+        is WifiAp -> x.index
+        is WifiStation -> x.index
+        is BleDevice -> x.index
+        else -> 0
+    }
+
+    private fun parseBleInto(newLines: List<String>, mode: BleMode, defaultKind: BleKind) {
+        val staging = bleStaging.getValue(mode)
+        val sink = _bleDevices.getValue(mode)
+        var changed = false
+        for (line in newLines) {
+            val d = GhostParser.parseBleLine(line, defaultKind) ?: continue
+            staging[d.index] = d
+            changed = true
+        }
+        if (changed) {
+            sink.value = staging.values.sortedBy { it.index }
+            armParseTimeout()
         }
     }
 

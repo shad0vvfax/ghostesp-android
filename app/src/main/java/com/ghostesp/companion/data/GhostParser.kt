@@ -72,6 +72,83 @@ object GhostParser {
         )
     }
 
+    /**
+     * Parse a BLE device line. Covers `listadv`, `list -airtags`,
+     * `bledetect -l` and `blescan -f|-g` outputs: index, MAC, RSSI,
+     * name (quoted or trailing), optional vendor / kind token.
+     */
+    fun parseBleLine(raw: String, defaultKind: BleKind = BleKind.Unknown): BleDevice? {
+        val line = stripAnsi(raw).trimEnd()
+        if (line.isBlank()) return null
+
+        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val mac = macRegex.find(line)?.value?.uppercase() ?: return null
+        val rssi = rssiRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+
+        // Try to pick out a quoted name first.
+        var name: String? = Regex("[\"']([^\"']{1,80})[\"']").find(line)?.groupValues?.get(1)
+
+        val kind = detectKind(line) ?: defaultKind
+        var vendor: String? = detectVendor(line)
+
+        if (name == null) {
+            val fields = if ('|' in line) line.split('|').map { it.trim() }
+            else line.split(Regex("""\s{2,}|\t""")).map { it.trim() }
+            name = fields.asReversed().firstOrNull { f ->
+                f.isNotBlank() &&
+                    macRegex.find(f) == null &&
+                    f.toIntOrNull() == null &&
+                    !f.startsWith("-") &&
+                    f != "dBm" &&
+                    f.uppercase() !in bleKindWords &&
+                    f.uppercase() !in bleVendorWords
+            }
+        }
+        if (name != null && macRegex.containsMatchIn(name!!)) name = null
+
+        return BleDevice(
+            index = idx,
+            name = name?.takeIf { it.isNotBlank() },
+            mac = mac,
+            rssi = rssi,
+            vendor = vendor,
+            kind = kind,
+        )
+    }
+
+    private val bleKindWords = setOf(
+        "AIRTAG", "TRACKER", "SKIMMER", "BEACON", "FLIPPER", "GATT", "ADV", "ADVERTISER",
+    )
+    private val bleVendorWords = setOf(
+        "APPLE", "MICROSOFT", "MS", "SAMSUNG", "GOOGLE", "TILE", "CHIPOLO", "FINDMY",
+    )
+
+    private fun detectKind(line: String): BleKind? {
+        val upper = line.uppercase()
+        return when {
+            "AIRTAG" in upper || "FINDMY" in upper -> BleKind.AirTag
+            "SKIMMER" in upper -> BleKind.Skimmer
+            "TRACKER" in upper -> BleKind.Tracker
+            "FLIPPER" in upper -> BleKind.Flipper
+            "BEACON" in upper -> BleKind.Beacon
+            "GATT" in upper -> BleKind.Gatt
+            else -> null
+        }
+    }
+
+    private fun detectVendor(line: String): String? {
+        val upper = line.uppercase()
+        return when {
+            "APPLE" in upper -> "Apple"
+            "MICROSOFT" in upper || "MS SWIFT" in upper -> "Microsoft"
+            "SAMSUNG" in upper -> "Samsung"
+            "GOOGLE" in upper -> "Google"
+            "TILE" in upper -> "Tile"
+            "CHIPOLO" in upper -> "Chipolo"
+            else -> null
+        }
+    }
+
     fun parseStationLine(raw: String): WifiStation? {
         val line = stripAnsi(raw).trimEnd()
         if (line.isBlank()) return null
