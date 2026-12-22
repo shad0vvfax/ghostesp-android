@@ -38,7 +38,7 @@ private const val MAX_LINES = 2000
 private const val MAX_RSSI_SAMPLES = 240
 private const val MAX_TRAIL_POINTS = 2000
 
-enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt }
+enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList }
 
 enum class BleMode { Advertisers, AirTags, Detected, Flippers }
 
@@ -138,6 +138,20 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val observations: StateFlow<Map<String, WardriveObservation>> = _observations.asStateFlow()
 
     private var gpsPollJob: Job? = null
+
+    // Portal state ─────────────────────────────────────────────────────────
+    private val portalStaging: MutableSet<String> = linkedSetOf()
+    private val _portalFiles = MutableStateFlow<List<String>>(emptyList())
+    val portalFiles: StateFlow<List<String>> = _portalFiles.asStateFlow()
+
+    private val _portalRunning = MutableStateFlow(false)
+    val portalRunning: StateFlow<Boolean> = _portalRunning.asStateFlow()
+
+    private val _portalHasBuffer = MutableStateFlow(false)
+    val portalHasBuffer: StateFlow<Boolean> = _portalHasBuffer.asStateFlow()
+
+    private val _portalUploading = MutableStateFlow(false)
+    val portalUploading: StateFlow<Boolean> = _portalUploading.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -479,6 +493,69 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         return if (!needsQuote) s else "\"${s.replace("\"", "\"\"")}\""
     }
 
+    // ── Evil Portal ────────────────────────────────────────────────────────
+
+    fun listPortals() {
+        portalStaging.clear()
+        _portalFiles.value = emptyList()
+        _parseMode.value = ParseMode.PortalList
+        send("listportals")
+        armParseTimeout()
+    }
+
+    fun startPortalFromFile(file: String, ssid: String, psk: String? = null) {
+        if (ssid.isBlank()) { appendLine("! Portal needs an SSID."); return }
+        val pskArg = psk?.trim().takeUnless { it.isNullOrEmpty() }?.let { " \"$it\"" }.orEmpty()
+        send("startportal \"$file\" \"${ssid.trim()}\"$pskArg")
+        _portalRunning.value = true
+    }
+
+    fun startDefaultPortal(ssid: String, psk: String? = null) =
+        startPortalFromFile("default", ssid, psk)
+
+    fun startPortalFromBuffer(ssid: String, psk: String? = null) {
+        if (!_portalHasBuffer.value) {
+            appendLine("! HTML buffer is empty. Load HTML first.")
+            return
+        }
+        if (ssid.isBlank()) { appendLine("! Portal needs an SSID."); return }
+        val pskArg = psk?.trim().takeUnless { it.isNullOrEmpty() }?.let { " \"$it\"" }.orEmpty()
+        send("startportal \"${ssid.trim()}\"$pskArg")
+        _portalRunning.value = true
+    }
+
+    fun stopPortal() {
+        send("stopportal")
+        _portalRunning.value = false
+    }
+
+    /**
+     * Push HTML into the firmware's UART buffer using the documented
+     * handshake: `evilportal -c sethtmlstr`, [HTML/BEGIN], body lines,
+     * [HTML/CLOSE]. The firmware captures lines between markers.
+     */
+    fun loadHtmlBuffer(html: String) {
+        if (html.isBlank()) { appendLine("! HTML is empty."); return }
+        viewModelScope.launch {
+            _portalUploading.value = true
+            try {
+                send("evilportal -c sethtmlstr")
+                delay(150)
+                send("[HTML/BEGIN]")
+                delay(50)
+                html.split('\n').forEach { line ->
+                    send(line.trimEnd('\r'))
+                }
+                delay(50)
+                send("[HTML/CLOSE]")
+                _portalHasBuffer.value = true
+                appendLine("* HTML buffer loaded (${html.length} chars).")
+            } finally {
+                _portalUploading.value = false
+            }
+        }
+    }
+
     // ── Incoming / parsing ─────────────────────────────────────────────────
 
     private fun appendIncoming(chunk: String) {
@@ -505,6 +582,17 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             ParseMode.BleDetect -> parseBleInto(newLines, BleMode.Detected, BleKind.Tracker)
             ParseMode.BleFlippers -> parseBleInto(newLines, BleMode.Flippers, BleKind.Flipper)
             ParseMode.BleGatt -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Gatt)
+            ParseMode.PortalList -> {
+                var changed = false
+                for (line in newLines) {
+                    val name = GhostParser.parsePortalLine(line) ?: continue
+                    if (portalStaging.add(name)) changed = true
+                }
+                if (changed) {
+                    _portalFiles.value = portalStaging.toList().sorted()
+                    armParseTimeout()
+                }
+            }
         }
         if (_tracking.value != null) feedTracking(newLines)
         if (_wardrivingActive.value) feedWardrive(newLines)

@@ -291,6 +291,17 @@ object GhostParser {
         )
     }
 
+    /**
+     * Pull a portal filename out of a `listportals` response line.
+     * Matches any `.html` / `.htm` filename, optionally preceded by a path.
+     */
+    fun parsePortalLine(raw: String): String? {
+        val line = stripAnsi(raw).trim()
+        if (line.isBlank()) return null
+        val m = Regex("""([A-Za-z0-9_.\-/]+\.html?)(?!\w)""").find(line) ?: return null
+        return m.groupValues[1]
+    }
+
     fun parseStationLine(raw: String): WifiStation? {
         val line = stripAnsi(raw).trimEnd()
         if (line.isBlank()) return null

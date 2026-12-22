@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Map
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -82,14 +82,14 @@ fun MainScreen(vm: GhostViewModel) {
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
-                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                    label = { Text("Commands") },
+                    icon = { Icon(Icons.Default.Language, contentDescription = null) },
+                    label = { Text("Portal") },
                 )
                 NavigationBarItem(
                     selected = tab == 4,
                     onClick = { tab = 4 },
                     icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
-                    label = { Text("Terminal") },
+                    label = { Text("Shell") },
                 )
             }
         }
@@ -103,8 +103,8 @@ fun MainScreen(vm: GhostViewModel) {
                 0 -> TargetsScreen(vm, PaddingValues(0.dp))
                 1 -> BleScreen(vm, PaddingValues(0.dp))
                 2 -> WardriveScreen(vm, PaddingValues(0.dp))
-                3 -> CommandsScreen(vm, PaddingValues(0.dp))
-                4 -> TerminalScreen(vm, PaddingValues(0.dp))
+                3 -> PortalScreen(vm, PaddingValues(0.dp))
+                4 -> ShellScreen(vm, PaddingValues(0.dp))
             }
         }
     }
