@@ -239,6 +239,52 @@ object GhostParser {
      *   "wifi bssid=... ssid=... rssi=-45 ch=6 lat=37.1 lon=-122.1"
      *   "{\"type\":\"wifi\",\"bssid\":\"...\",\"ssid\":\"...\",\"rssi\":-45,\"ch\":6,\"lat\":37.1,\"lon\":-122.1}"
      */
+    /**
+     * Same as [parseWdstreamLine] but with lat/lon as the caller's business:
+     * returns the device + radio fields, leaving GPS to be stamped by the VM
+     * from phone-side fixes when the board itself has no GPS.
+     */
+    fun parseWdstreamLineRaw(raw: String): RawWdObservation? {
+        val line = stripAnsi(raw).trim()
+        if (line.length < 20) return null
+        val mac = macRegex.find(line)?.value?.uppercase() ?: return null
+
+        val kind = when {
+            Regex("(?i)\\bwifi\\b|\\bbssid\\b").containsMatchIn(line) -> ObservationKind.WifiAp
+            Regex("(?i)\\bsta\\b|\\bstation\\b").containsMatchIn(line) -> ObservationKind.WifiStation
+            Regex("(?i)\\bble\\b").containsMatchIn(line) -> ObservationKind.Ble
+            Regex("(?i)\\bap\\b").containsMatchIn(line) -> ObservationKind.WifiAp
+            else -> ObservationKind.WifiAp
+        }
+
+        val rssi = rssiRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+        val channel = Regex("""(?i)\bch(?:annel)?\s*[:=]?\s*(\d{1,3})""").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        val security = securityWords.firstOrNull { line.uppercase().contains(Regex("\\b${Regex.escape(it)}\\b")) }
+
+        val quotedName = Regex("[\"']([^\"']{1,80})[\"']").find(line)?.groupValues?.get(1)
+        val name = quotedName ?: run {
+            val fields = line.split(',', '|').map { it.trim() }
+            fields.firstOrNull { f ->
+                f.isNotBlank() &&
+                    macRegex.find(f) == null &&
+                    f.toDoubleOrNull() == null &&
+                    f.uppercase() !in securityWords &&
+                    f.uppercase() !in setOf("WIFI", "WIFIAP", "AP", "STA", "STATION", "BLE") &&
+                    Regex("""-?\d+\.\d+""").matches(f).not()
+            }
+        }
+        return RawWdObservation(
+            tMs = System.currentTimeMillis(),
+            kind = kind,
+            mac = mac,
+            name = name?.takeIf { it.isNotBlank() },
+            rssi = rssi,
+            channel = channel,
+            security = security?.uppercase(),
+        )
+    }
+
     fun parseWdstreamLine(raw: String): WardriveObservation? {
         val line = stripAnsi(raw).trim()
         if (line.length < 20) return null

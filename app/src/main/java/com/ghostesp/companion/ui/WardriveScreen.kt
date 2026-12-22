@@ -1,5 +1,6 @@
 package com.ghostesp.companion.ui
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +52,7 @@ import com.ghostesp.companion.ui.components.WardriveMap
 import com.ghostesp.companion.vm.GhostViewModel
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     val state by vm.state.collectAsState()
@@ -56,6 +60,7 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     val fix by vm.gpsFix.collectAsState()
     val trail by vm.gpsTrail.collectAsState()
     val obs by vm.observations.collectAsState()
+    val gpsSource by vm.gpsSource.collectAsState()
     val context = LocalContext.current
 
     val exporter = rememberLauncherForActivityResult(
@@ -68,6 +73,18 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
             if (rows != null) "Exported $rows rows" else "Export failed",
             Toast.LENGTH_SHORT,
         ).show()
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            vm.startWardriving()
+        } else {
+            Toast.makeText(context, "Location denied; cannot use phone GPS", Toast.LENGTH_LONG).show()
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -86,7 +103,21 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (!active) {
-                Button(onClick = { vm.startWardriving() }, modifier = Modifier.weight(1f)) {
+                Button(
+                    onClick = {
+                        if (gpsSource == GhostViewModel.GpsSource.Phone && !vm.phoneGpsPermissionGranted()) {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        } else {
+                            vm.startWardriving()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
                     Text("Start")
@@ -117,6 +148,41 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
                 Icon(Icons.Default.Map, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
                 Text("Open in Maps")
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("GPS:", style = MaterialTheme.typography.labelMedium)
+            FilterChip(
+                selected = gpsSource == GhostViewModel.GpsSource.Phone,
+                onClick = {
+                    vm.setGpsSource(GhostViewModel.GpsSource.Phone)
+                    if (!vm.phoneGpsPermissionGranted()) {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            )
+                        )
+                    }
+                },
+                label = { Text("Phone") },
+            )
+            FilterChip(
+                selected = gpsSource == GhostViewModel.GpsSource.Device,
+                onClick = { vm.setGpsSource(GhostViewModel.GpsSource.Device) },
+                label = { Text("Board") },
+            )
+            if (gpsSource == GhostViewModel.GpsSource.Phone && !vm.phoneGpsPermissionGranted()) {
+                Text(
+                    "permission needed",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
             }
         }
 

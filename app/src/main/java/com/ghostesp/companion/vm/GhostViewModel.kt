@@ -12,8 +12,10 @@ import com.ghostesp.companion.data.GpsFix
 import com.ghostesp.companion.data.RssiSample
 import com.ghostesp.companion.data.TrackingKind
 import com.ghostesp.companion.data.TrackingTarget
+import com.ghostesp.companion.data.RawWdObservation
 import com.ghostesp.companion.data.WardriveObservation
 import com.ghostesp.companion.data.WifiAp
+import com.ghostesp.companion.gps.PhoneGpsSource
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
 import java.io.OutputStreamWriter
@@ -158,6 +160,22 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val observations: StateFlow<Map<String, WardriveObservation>> = _observations.asStateFlow()
 
     private var gpsPollJob: Job? = null
+
+    enum class GpsSource { Device, Phone }
+    private val _gpsSource = MutableStateFlow(GpsSource.Phone)
+    val gpsSource: StateFlow<GpsSource> = _gpsSource.asStateFlow()
+    fun setGpsSource(src: GpsSource) {
+        if (_gpsSource.value == src) return
+        _gpsSource.value = src
+        if (_wardrivingActive.value) {
+            // Restart the GPS side only.
+            stopGps()
+            startGps()
+        }
+    }
+
+    private val phoneGps = PhoneGpsSource(app.applicationContext)
+    fun phoneGpsPermissionGranted(): Boolean = phoneGps.hasPermission()
 
     // Portal state ─────────────────────────────────────────────────────────
     private val portalStaging: MutableSet<String> = linkedSetOf()
@@ -509,20 +527,58 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             if (ble) add("-ble")
         }.joinToString(" ")
         send("wdstream start $flags -i $intervalMs")
-        gpsPollJob?.cancel()
-        gpsPollJob = viewModelScope.launch {
-            while (_wardrivingActive.value) {
-                send("gpsinfo -s")
-                delay(2000)
-            }
-        }
+        startGps()
     }
 
     fun stopWardriving() {
         _wardrivingActive.value = false
+        stopGps()
+        send("wdstream stop")
+    }
+
+    private fun startGps() {
+        stopGps()
+        when (_gpsSource.value) {
+            GpsSource.Device -> {
+                gpsPollJob = viewModelScope.launch {
+                    while (_wardrivingActive.value) {
+                        send("gpsinfo -s")
+                        delay(2000)
+                    }
+                }
+            }
+            GpsSource.Phone -> {
+                val ok = phoneGps.start(intervalMs = 1000L) { fix ->
+                    ingestFix(fix)
+                }
+                if (!ok) {
+                    // No permission yet; fall back to device polling so the
+                    // UI isn't completely idle, and surface a hint via log.
+                    appendLine("! Location permission not granted; using device GPS polling.")
+                    gpsPollJob = viewModelScope.launch {
+                        while (_wardrivingActive.value) {
+                            send("gpsinfo -s")
+                            delay(2000)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopGps() {
         gpsPollJob?.cancel()
         gpsPollJob = null
-        send("wdstream stop")
+        phoneGps.stop()
+    }
+
+    private fun ingestFix(fix: GpsFix) {
+        _gpsFix.value = fix
+        _gpsTrail.update { prev ->
+            val last = prev.lastOrNull()
+            if (last != null && distanceM(last, fix) < 1.5) prev
+            else (prev + fix).takeLast(MAX_TRAIL_POINTS)
+        }
     }
 
     fun clearWardriveData() {
@@ -672,18 +728,33 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun feedWardrive(newLines: List<String>) {
-        var newFix: GpsFix? = null
         val newObs = mutableListOf<WardriveObservation>()
         for (line in newLines) {
-            GhostParser.parseGpsLine(line)?.let { newFix = it }
-            GhostParser.parseWdstreamLine(line)?.let { newObs.add(it) }
-        }
-        newFix?.let { fix ->
-            _gpsFix.value = fix
-            _gpsTrail.update { prev ->
-                val last = prev.lastOrNull()
-                if (last != null && distanceM(last, fix) < 1.5) prev
-                else (prev + fix).takeLast(MAX_TRAIL_POINTS)
+            // Prefer a firmware-side fix when the Device source is in use.
+            if (_gpsSource.value == GpsSource.Device) {
+                GhostParser.parseGpsLine(line)?.let { ingestFix(it) }
+            }
+            // If the firmware line includes lat/lon, trust it; otherwise
+            // stamp the current fix (phone or device) when we have one.
+            val geo = GhostParser.parseWdstreamLine(line)
+            if (geo != null) {
+                newObs.add(geo)
+            } else {
+                val raw = GhostParser.parseWdstreamLineRaw(line) ?: continue
+                val fx = _gpsFix.value ?: continue
+                newObs.add(
+                    WardriveObservation(
+                        tMs = raw.tMs,
+                        kind = raw.kind,
+                        id = raw.mac,
+                        name = raw.name,
+                        rssi = raw.rssi,
+                        channel = raw.channel,
+                        security = raw.security,
+                        lat = fx.lat,
+                        lon = fx.lon,
+                    )
+                )
             }
         }
         if (newObs.isNotEmpty()) {
@@ -885,6 +956,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        phoneGps.stop()
         serial.disconnect()
     }
 }

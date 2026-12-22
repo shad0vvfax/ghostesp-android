@@ -56,5 +56,6 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.usb.serial)
+    implementation(libs.play.services.location)
     debugImplementation(libs.androidx.ui.tooling)
 }

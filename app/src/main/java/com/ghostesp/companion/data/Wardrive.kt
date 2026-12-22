@@ -27,3 +27,14 @@ data class WardriveObservation(
     val lat: Double,
     val lon: Double,
 )
+
+/** An ungeolocated wdstream row; the VM stamps the fix on it. */
+data class RawWdObservation(
+    val tMs: Long,
+    val kind: ObservationKind,
+    val mac: String,
+    val name: String?,
+    val rssi: Int?,
+    val channel: Int?,
+    val security: String?,
+)
