@@ -10,8 +10,9 @@ Early scaffold — v0.1.0. Builds, connects, sends commands and prints the devic
 
 - USB OTG CDC/ACM serial (CP210x, CH34x, FTDI, Prolific, and the ESP32‑S3's native USB‑CDC).
 - Baud rate 115200 by default.
-- Two tabs:
-  - **Commands** — searchable list across categories (Wi‑Fi, BLE, Chameleon Ultra, Communication, SD Card, LED & RGB, GPS, Evil Portal, Printer / Cast, Capture, Beacon Spam, Attacks, Network Scanners, Shell / System, Misc). Tap a command to see description, usage, presets, and an editable command line; tap **Send** to run it.
+- Three tabs:
+  - **Targets** — one‑tap scan → select → attack. Runs `scanap` / `scansta`, parses `list -a` / `list -s` output into rows showing SSID, BSSID, RSSI bars, channel and security. Multi‑select APs, pick one station, then tap Deauth / Handshake + Deauth / Probe flood / Auth flood / Channel switch / EAPOL logoff / Bad msg / SAE flood. The app sends `select -a <csv>` followed by the matching `attack -x` for you. `trackap` / `tracksta` chain from the current selection too.
+  - **Commands** — searchable catalog across categories (Wi‑Fi, BLE, Chameleon Ultra, Communication, SD Card, LED & RGB, GPS, Evil Portal, Printer / Cast, Capture, Beacon Spam, Attacks, Network Scanners, Shell / System, Misc). Tap a command to see description, usage, presets, and an editable command line; tap **Send** to run it.
   - **Terminal** — monospace scroll‑back of everything the board prints, plus a manual command input and history.
 - Auto‑open on USB attach: an intent filter launches the app when a known USB‑serial VID is plugged in.
 
@@ -38,7 +39,7 @@ Many of GhostESP's features (deauth, beacon spam, BLE spam, portals, karma, DHCP
 
 ## Roadmap
 
-- Parse `list -a` / `list -s` / `listadv` into structured, selectable lists, so "scan then deauth" is two taps.
+- Parse `listadv` into a structured BLE picker.
 - Live RSSI graphs for `trackap` / `tracksta`.
 - GPS map for `blewardriving` / `startwd`.
 - Wireshark PCAP streaming (`capture -wireshark`) over USB to a desktop companion.

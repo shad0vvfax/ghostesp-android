@@ -1,0 +1,391 @@
+package com.ghostesp.companion.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ghostesp.companion.data.WifiAp
+import com.ghostesp.companion.data.WifiAttack
+import com.ghostesp.companion.data.WifiStation
+import com.ghostesp.companion.serial.ConnectionState
+import com.ghostesp.companion.vm.GhostViewModel
+import com.ghostesp.companion.vm.ParseMode
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val state by vm.state.collectAsState()
+    val parseMode by vm.parseMode.collectAsState()
+
+    Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            SegmentedButton(
+                selected = tabIndex == 0,
+                onClick = { tabIndex = 0 },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+            ) { Text("Access points") }
+            SegmentedButton(
+                selected = tabIndex == 1,
+                onClick = { tabIndex = 1 },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+            ) { Text("Stations") }
+        }
+
+        if (state != ConnectionState.Connected) {
+            DisconnectedNotice()
+        }
+
+        when (tabIndex) {
+            0 -> ApPane(vm, parseMode == ParseMode.Aps)
+            1 -> StationPane(vm, parseMode == ParseMode.Stations)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
+    val aps by vm.aps.collectAsState()
+    val selected by vm.selectedApIndices.collectAsState()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(onClick = { vm.scanAndListAps(10) }) {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Scan (10s)")
+            }
+            OutlinedButton(onClick = { vm.refreshAps() }) { Text("list -a") }
+            TextButton(onClick = { vm.stopScan() }) {
+                Icon(Icons.Default.Stop, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Stop")
+            }
+            Spacer(Modifier.weight(1f))
+            if (parsing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AssistChip(
+                onClick = { vm.selectAllAps() },
+                label = { Text("Select all") },
+                leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(AssistChipDefaults.IconSize)) },
+            )
+            AssistChip(
+                onClick = { vm.clearApSelection() },
+                label = { Text("Clear (${selected.size})") },
+            )
+            AssistChip(
+                onClick = { vm.trackSelectedAp() },
+                label = { Text("trackap") },
+            )
+        }
+
+        Text(
+            text = "Tap to select. Multi-select feeds select -a then attack.",
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (aps.isEmpty()) {
+                item { EmptyState("No APs yet. Scan or run `list -a`.") }
+            } else {
+                items(aps, key = { it.index }) { ap ->
+                    ApRow(
+                        ap = ap,
+                        selected = ap.index in selected,
+                        onToggle = { vm.toggleAp(ap.index) },
+                    )
+                }
+            }
+        }
+
+        AttackBar(
+            enabled = selected.isNotEmpty(),
+            onAttack = vm::runAttack,
+            onStopDeauth = vm::stopDeauth,
+        )
+    }
+}
+
+@Composable
+private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
+    val stations by vm.stations.collectAsState()
+    val selected by vm.selectedStationIndex.collectAsState()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(onClick = { vm.scanAndListStations(20) }) {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text("Scan (20s)")
+            }
+            OutlinedButton(onClick = { vm.refreshStations() }) { Text("list -s") }
+            TextButton(onClick = { vm.stopScan() }) {
+                Icon(Icons.Default.Stop, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Stop")
+            }
+            Spacer(Modifier.weight(1f))
+            if (parsing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (stations.isEmpty()) {
+                item { EmptyState("No stations yet. Scan or run `list -s`.") }
+            } else {
+                items(stations, key = { it.index }) { st ->
+                    StationRow(
+                        station = st,
+                        selected = st.index == selected,
+                        onPick = { vm.selectStation(st.index) },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = { vm.selectStation(null) }, modifier = Modifier.weight(1f)) {
+                Text("Clear")
+            }
+            Button(
+                onClick = { vm.trackSelectedStation() },
+                enabled = selected != null,
+                modifier = Modifier.weight(1f),
+            ) { Text("tracksta") }
+        }
+    }
+}
+
+@Composable
+private fun ApRow(ap: WifiAp, selected: Boolean, onToggle: () -> Unit) {
+    Card(
+        onClick = onToggle,
+        colors = if (selected) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        else CardDefaults.cardColors(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = selected, onCheckedChange = { onToggle() })
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "#${ap.index}  ${ap.ssid ?: "(hidden)"}",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = ap.bssid,
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    ap.rssi?.let { Text("${it} dBm", style = MaterialTheme.typography.bodySmall) }
+                    ap.channel?.let { Text("ch $it", style = MaterialTheme.typography.bodySmall) }
+                    ap.security?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            RssiBars(ap.rssi)
+        }
+    }
+}
+
+@Composable
+private fun StationRow(station: WifiStation, selected: Boolean, onPick: () -> Unit) {
+    Card(
+        onClick = onPick,
+        colors = if (selected) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        else CardDefaults.cardColors(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = selected, onClick = onPick)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "#${station.index}  ${station.mac}",
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    station.apBssid?.let { Text("→ $it", style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)) }
+                    station.rssi?.let { Text("${it} dBm", style = MaterialTheme.typography.bodySmall) }
+                    station.channel?.let { Text("ch $it", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            RssiBars(station.rssi)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AttackBar(enabled: Boolean, onAttack: (WifiAttack) -> Unit, onStopDeauth: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        HorizontalDivider()
+        Text(
+            text = "Attacks",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            WifiAttack.entries.forEach { atk ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onAttack(atk) },
+                    label = { Text(atk.label) },
+                    enabled = enabled,
+                )
+            }
+            FilterChip(
+                selected = false,
+                onClick = onStopDeauth,
+                label = { Text("stopdeauth") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(text: String) {
+    Box(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun DisconnectedNotice() {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Not connected. Plug in the board and tap Connect.",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+}
+
+@Composable
+private fun RssiBars(rssi: Int?) {
+    val bars = when {
+        rssi == null -> 0
+        rssi >= -55 -> 4
+        rssi >= -67 -> 3
+        rssi >= -75 -> 2
+        rssi >= -85 -> 1
+        else -> 0
+    }
+    val label = when (bars) {
+        4 -> "▂▄▆█"
+        3 -> "▂▄▆_"
+        2 -> "▂▄__"
+        1 -> "▂___"
+        else -> "____"
+    }
+    Text(
+        text = label,
+        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+        color = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.padding(start = 8.dp),
+    )
+}
+

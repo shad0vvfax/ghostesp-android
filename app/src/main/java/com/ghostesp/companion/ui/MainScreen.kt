@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,12 +62,18 @@ fun MainScreen(vm: GhostViewModel) {
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
-                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                    label = { Text("Commands") },
+                    icon = { Icon(Icons.Default.GpsFixed, contentDescription = null) },
+                    label = { Text("Targets") },
                 )
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
+                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    label = { Text("Commands") },
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
                     icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
                     label = { Text("Terminal") },
                 )
@@ -79,8 +86,9 @@ fun MainScreen(vm: GhostViewModel) {
                 .padding(inner)
         ) {
             when (tab) {
-                0 -> CommandsScreen(vm, PaddingValues(0.dp))
-                1 -> TerminalScreen(vm, PaddingValues(0.dp))
+                0 -> TargetsScreen(vm, PaddingValues(0.dp))
+                1 -> CommandsScreen(vm, PaddingValues(0.dp))
+                2 -> TerminalScreen(vm, PaddingValues(0.dp))
             }
         }
     }
