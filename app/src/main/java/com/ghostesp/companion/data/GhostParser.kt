@@ -122,6 +122,9 @@ object GhostParser {
     private val bleVendorWords = setOf(
         "APPLE", "MICROSOFT", "MS", "SAMSUNG", "GOOGLE", "TILE", "CHIPOLO", "FINDMY",
     )
+    private val bleStatusWords = setOf(
+        "CONNECTABLE", "NONCONN", "NON-CONN", "CONN", "WHITE", "FOUND",
+    )
 
     private fun detectKind(line: String): BleKind? {
         val upper = line.uppercase()
@@ -361,6 +364,69 @@ object GhostParser {
         return WifiAp(index = idx, ssid = ssid, bssid = bssid, rssi = rssi, channel = channel, security = security)
     }
 
+    /**
+     * Parse one BLE device block (header line + any continuation lines joined
+     * with spaces). Handles two shapes:
+     *
+     *   [0] Advertiser | 64:fe:2c:85:c8:62 | -86 dBm | Connectable | MFG 0x004C Apple
+     *
+     *   [0] White Flipper Found:  MAC: 3c:c5:71:26:e1:80,  Name: N9el1ite,  RSSI: -53 dBm
+     */
+    fun parseBleBlock(joined: String, defaultKind: BleKind = BleKind.Unknown): BleDevice? {
+        val line = stripAnsi(joined).trim()
+        if (line.isBlank()) return null
+
+        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val macLabelled = Regex("(?i)\\bmac\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+            ?.groupValues?.get(1)
+        val mac = (macLabelled ?: macRegex.find(line)?.value)?.uppercase() ?: return null
+
+        val rssiLabelled = Regex("(?i)\\brssi\\s*[:=]?\\s*(-?\\d{1,3})").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+        val rssi = rssiLabelled ?: rssiRegex.find(line)?.groupValues?.get(1)
+            ?.toIntOrNull()?.takeIf { it in -110..0 }
+
+        // Explicit Name: label wins.
+        var name: String? = Regex("(?i)\\bname\\s*[:=]\\s*([^,|\\n]+?)(?=\\s*[,|]|\\s*$)").find(line)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.trimEnd(',')
+            ?.trim()
+
+        // Vendor from "MFG 0x#### <Vendor>" pattern, else keyword scan.
+        val mfg = Regex("(?i)\\bMFG\\s+0x[0-9A-Fa-f]+(?:\\s+([^|,\\n]+?))?(?=\\s*[|,]|\\s*$)").find(line)
+        val vendor = mfg?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() && it.uppercase() !in bleStatusWords }
+            ?: detectVendor(line)
+
+        // If still no name, pick the first "|" field that isn't a status /
+        // vendor marker / SVC / MFG / dBm / MAC.
+        if (name.isNullOrBlank()) {
+            val pipeFields = if ('|' in line) line.split('|').drop(1).map { it.trim() } else emptyList()
+            name = pipeFields.firstOrNull { f ->
+                f.isNotBlank() &&
+                    macRegex.find(f) == null &&
+                    f.uppercase() !in bleStatusWords &&
+                    f.uppercase() !in bleKindWords &&
+                    !Regex("^MFG\\s+0x", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
+                    !Regex("^SVC\\s+", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
+                    !Regex("-?\\d+\\s*dBm", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
+                    !Regex("^-?\\d+$").matches(f)
+            }
+        }
+        if (name != null && macRegex.containsMatchIn(name!!)) name = null
+
+        val kind = detectKind(line) ?: defaultKind
+
+        return BleDevice(
+            index = idx,
+            name = name?.takeIf { it.isNotBlank() },
+            mac = mac,
+            rssi = rssi,
+            vendor = vendor,
+            kind = kind,
+        )
+    }
+
     fun parseStationBlock(joined: String): WifiStation? {
         val line = stripAnsi(joined).trim()
         if (line.isBlank()) return null
@@ -388,4 +454,7 @@ object GhostParser {
         // when the leading \u001B is dropped by the display layer but the
         // "[0;32m" style tail is still in the stream).
         .replace(Regex("""\[\d+(?:;\d+)*m"""), "")
+        // Drop a prompt echo at the start of a line so an embedded
+        // "ghost> [1] Advertiser ..." still lets leadingIndex catch [1].
+        .replace(Regex("""^\s*ghost>\s*"""), "")
 }

@@ -66,12 +66,16 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val apStaging: MutableMap<Int, WifiAp> = linkedMapOf()
     private val stationStaging: MutableMap<Int, WifiStation> = linkedMapOf()
 
-    // Block aggregators: GhostESP emits each AP / station across several lines.
+    // Block aggregators: GhostESP emits each AP / station / BLE device across
+    // several lines.
     private val apBlockLines: MutableList<String> = mutableListOf()
     private val stationBlockLines: MutableList<String> = mutableListOf()
-    private val blockStart = Regex("""^\s*\[(\d+)\]""")
+    private val bleBlockLines: MutableList<String> = mutableListOf()
+    private var bleBlockMode: BleMode? = null
+    private var bleBlockDefaultKind: BleKind = BleKind.Unknown
+    private val blockStart = Regex("""^\s*(?:ghost>\s*)?\[(\d+)\]""")
     private val continuationField = Regex(
-        """^\s*(SSID|BSSID|RSSI|Channel|Security|MAC|AP|STA(?:TION)?|VENDOR|KIND|TYPE|NAME)\s*[:=]""",
+        """^\s*(SSID|BSSID|RSSI|Channel|Security|MAC|AP|STA(?:TION)?|VENDOR|KIND|TYPE|NAME|SVC|MFG)\s*[:=]""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -239,7 +243,23 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         parseTimeoutJob = viewModelScope.launch {
             // Hard cap so stray MACs in later output don't drift into the table.
             delay(12_000)
+            flushPendingBlocksForMode(_parseMode.value)
             _parseMode.value = ParseMode.None
+        }
+    }
+
+    private fun flushPendingBlocksForMode(mode: ParseMode) {
+        when (mode) {
+            ParseMode.Aps -> if (flushApBlock()) _aps.value = apStaging.values.sortedBy { it.index }
+            ParseMode.Stations -> if (flushStationBlock()) _stations.value = stationStaging.values.sortedBy { it.index }
+            ParseMode.BleAdv, ParseMode.BleAirtags, ParseMode.BleDetect,
+            ParseMode.BleFlippers, ParseMode.BleGatt -> {
+                val bm = bleBlockMode
+                if (bm != null && flushBleBlock(bm)) {
+                    _bleDevices.getValue(bm).value = bleStaging.getValue(bm).values.sortedBy { it.index }
+                }
+            }
+            else -> {}
         }
     }
 
@@ -354,6 +374,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             BleMode.Flippers -> ParseMode.BleFlippers to "blescan -f"
         }
         clearBle(mode)
+        resetBleBlock(mode)
         _parseMode.value = parseMode
         send(cmd)
         armParseTimeout()
@@ -367,13 +388,29 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             BleMode.Flippers -> ParseMode.BleFlippers to "listadv"
         }
         clearBle(mode)
+        resetBleBlock(mode)
         _parseMode.value = parseMode
         send(cmd)
         armParseTimeout()
     }
 
+    private fun resetBleBlock(mode: BleMode) {
+        bleBlockLines.clear()
+        bleBlockMode = mode
+        bleBlockDefaultKind = when (mode) {
+            BleMode.Advertisers -> BleKind.Advertiser
+            BleMode.AirTags -> BleKind.AirTag
+            BleMode.Detected -> BleKind.Tracker
+            BleMode.Flippers -> BleKind.Flipper
+        }
+    }
+
     fun stopBle(mode: BleMode) {
         _bleScanRunning.value = null
+        // Flush the last buffered device before telling the firmware to stop.
+        if (flushBleBlock(mode)) {
+            _bleDevices.getValue(mode).value = bleStaging.getValue(mode).values.sortedBy { it.index }
+        }
         when (mode) {
             BleMode.Detected -> send("bledetect -s")
             else -> send("blescan -s")
@@ -588,11 +625,11 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             ParseMode.None -> {}
             ParseMode.Aps -> feedApBlocks(newLines)
             ParseMode.Stations -> feedStationBlocks(newLines)
-            ParseMode.BleAdv -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Advertiser)
-            ParseMode.BleAirtags -> parseBleInto(newLines, BleMode.AirTags, BleKind.AirTag)
-            ParseMode.BleDetect -> parseBleInto(newLines, BleMode.Detected, BleKind.Tracker)
-            ParseMode.BleFlippers -> parseBleInto(newLines, BleMode.Flippers, BleKind.Flipper)
-            ParseMode.BleGatt -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Gatt)
+            ParseMode.BleAdv -> feedBleBlocks(newLines, BleMode.Advertisers, BleKind.Advertiser)
+            ParseMode.BleAirtags -> feedBleBlocks(newLines, BleMode.AirTags, BleKind.AirTag)
+            ParseMode.BleDetect -> feedBleBlocks(newLines, BleMode.Detected, BleKind.Tracker)
+            ParseMode.BleFlippers -> feedBleBlocks(newLines, BleMode.Flippers, BleKind.Flipper)
+            ParseMode.BleGatt -> feedBleBlocks(newLines, BleMode.Advertisers, BleKind.Gatt)
             ParseMode.PortalList -> {
                 var changed = false
                 for (line in newLines) {
@@ -755,6 +792,42 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    private fun feedBleBlocks(newLines: List<String>, mode: BleMode, defaultKind: BleKind) {
+        if (bleBlockMode != mode) {
+            bleBlockLines.clear()
+            bleBlockMode = mode
+            bleBlockDefaultKind = defaultKind
+        }
+        var changed = false
+        for (raw in newLines) {
+            val line = raw.trimEnd()
+            // Peek: a prompt echo on the same line still contains "[N]".
+            if (blockStart.containsMatchIn(line)) {
+                if (flushBleBlock(mode)) changed = true
+                bleBlockLines.add(line)
+            } else if (bleBlockLines.isNotEmpty()) {
+                // Absorb everything until the next [N] header: blank lines,
+                // "|"-prefixed continuations (MFG / SVC / Name / Quest 2…),
+                // and the "NonConn" wrap-of-header tail.
+                if (bleBlockLines.size < 30) bleBlockLines.add(line)
+            }
+        }
+        if (changed) {
+            _bleDevices.getValue(mode).value = bleStaging.getValue(mode).values.sortedBy { it.index }
+            armParseTimeout()
+        }
+    }
+
+    private fun flushBleBlock(mode: BleMode): Boolean {
+        if (bleBlockLines.isEmpty()) return false
+        val joined = bleBlockLines.joinToString(" ") { it.trim() }
+        bleBlockLines.clear()
+        val dev = GhostParser.parseBleBlock(joined, bleBlockDefaultKind) ?: return false
+        bleStaging.getValue(mode)[dev.index] = dev
+        return true
+    }
+
+    @Suppress("unused")
     private fun parseBleInto(newLines: List<String>, mode: BleMode, defaultKind: BleKind) {
         val staging = bleStaging.getValue(mode)
         val sink = _bleDevices.getValue(mode)
