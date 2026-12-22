@@ -66,7 +66,9 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     // Targets state
     private val apStaging: MutableMap<Int, WifiAp> = linkedMapOf()
-    private val stationStaging: MutableMap<Int, WifiStation> = linkedMapOf()
+    // Keyed by station MAC so scansta's live blocks and list -s's [N] entries
+    // dedupe instead of landing in different slots.
+    private val stationStaging: MutableMap<String, WifiStation> = linkedMapOf()
 
     // Block aggregators: GhostESP emits each AP / station / BLE device across
     // several lines.
@@ -886,10 +888,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         val joined = stationBlockLines.joinToString(" ") { it.trim() }
         stationBlockLines.clear()
         val st = GhostParser.parseStationBlock(joined) ?: return false
-        // When the firmware didn't give an index (New Station: blocks), use a
-        // synthesized one so each station lands in its own staging slot.
-        val stored = if (st.index < 0) st.copy(index = nextSynthStationIndex++) else st
-        stationStaging[stored.index] = stored
+        // Keep an existing station's display index; otherwise assign the next
+        // free slot. The firmware's scansta blocks have no [N], and list -s
+        // starts counting from a different offset, so dedupe on MAC here.
+        val existing = stationStaging[st.mac]
+        val assignedIdx = existing?.index ?: nextSynthStationIndex++
+        stationStaging[st.mac] = st.copy(
+            index = assignedIdx,
+            // Prefer non-null fields from either source.
+            apBssid = st.apBssid ?: existing?.apBssid,
+            rssi = st.rssi ?: existing?.rssi,
+            channel = st.channel ?: existing?.channel,
+        )
         return true
     }
 
