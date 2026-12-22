@@ -1,18 +1,26 @@
 package com.ghostesp.companion.vm
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ghostesp.companion.data.BleDevice
 import com.ghostesp.companion.data.BleKind
 import com.ghostesp.companion.data.BleSpamType
 import com.ghostesp.companion.data.GhostParser
+import com.ghostesp.companion.data.GpsFix
 import com.ghostesp.companion.data.RssiSample
 import com.ghostesp.companion.data.TrackingKind
 import com.ghostesp.companion.data.TrackingTarget
+import com.ghostesp.companion.data.WardriveObservation
 import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
+import java.io.OutputStreamWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import com.ghostesp.companion.serial.ConnectionState
 import com.ghostesp.companion.serial.DeviceInfo
 import com.ghostesp.companion.serial.UsbSerialManager
@@ -28,6 +36,7 @@ import kotlinx.coroutines.launch
 
 private const val MAX_LINES = 2000
 private const val MAX_RSSI_SAMPLES = 240
+private const val MAX_TRAIL_POINTS = 2000
 
 enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt }
 
@@ -114,6 +123,21 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _rssiSamples = MutableStateFlow<List<RssiSample>>(emptyList())
     val rssiSamples: StateFlow<List<RssiSample>> = _rssiSamples.asStateFlow()
+
+    // Wardriving state ─────────────────────────────────────────────────────
+    private val _wardrivingActive = MutableStateFlow(false)
+    val wardrivingActive: StateFlow<Boolean> = _wardrivingActive.asStateFlow()
+
+    private val _gpsFix = MutableStateFlow<GpsFix?>(null)
+    val gpsFix: StateFlow<GpsFix?> = _gpsFix.asStateFlow()
+
+    private val _gpsTrail = MutableStateFlow<List<GpsFix>>(emptyList())
+    val gpsTrail: StateFlow<List<GpsFix>> = _gpsTrail.asStateFlow()
+
+    private val _observations = MutableStateFlow<Map<String, WardriveObservation>>(emptyMap())
+    val observations: StateFlow<Map<String, WardriveObservation>> = _observations.asStateFlow()
+
+    private var gpsPollJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -388,6 +412,73 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         _bleSpamActive.value = null
     }
 
+    // ── Wardriving ─────────────────────────────────────────────────────────
+
+    fun startWardriving(wifi: Boolean = true, ble: Boolean = true, intervalMs: Int = 1000) {
+        if (_wardrivingActive.value) return
+        _wardrivingActive.value = true
+        val flags = buildList {
+            if (wifi) add("-wifi")
+            if (ble) add("-ble")
+        }.joinToString(" ")
+        send("wdstream start $flags -i $intervalMs")
+        gpsPollJob?.cancel()
+        gpsPollJob = viewModelScope.launch {
+            while (_wardrivingActive.value) {
+                send("gpsinfo -s")
+                delay(2000)
+            }
+        }
+    }
+
+    fun stopWardriving() {
+        _wardrivingActive.value = false
+        gpsPollJob?.cancel()
+        gpsPollJob = null
+        send("wdstream stop")
+    }
+
+    fun clearWardriveData() {
+        _gpsTrail.value = emptyList()
+        _observations.value = emptyMap()
+    }
+
+    /**
+     * Write observations as CSV to the given URI (chosen via SAF).
+     * Returns the row count on success, or null on failure.
+     */
+    fun exportWardriveCsv(uri: Uri): Int? {
+        val app = getApplication<Application>()
+        val isoUtc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val rows = _observations.value.values
+        return runCatching {
+            app.contentResolver.openOutputStream(uri, "w")?.use { out ->
+                OutputStreamWriter(out, Charsets.UTF_8).use { w ->
+                    w.append("Type,ID,Name,RSSI,Channel,Security,Lat,Lon,Timestamp\n")
+                    rows.forEach { o ->
+                        w.append(o.kind.name).append(',')
+                        w.append(csv(o.id)).append(',')
+                        w.append(csv(o.name ?: "")).append(',')
+                        w.append(o.rssi?.toString().orEmpty()).append(',')
+                        w.append(o.channel?.toString().orEmpty()).append(',')
+                        w.append(csv(o.security ?: "")).append(',')
+                        w.append(String.format(Locale.US, "%.7f", o.lat)).append(',')
+                        w.append(String.format(Locale.US, "%.7f", o.lon)).append(',')
+                        w.append(isoUtc.format(Date(o.tMs))).append('\n')
+                    }
+                }
+                rows.size
+            }
+        }.onFailure { appendLine("! CSV export failed: ${it.message}") }.getOrNull()
+    }
+
+    private fun csv(s: String): String {
+        val needsQuote = s.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+        return if (!needsQuote) s else "\"${s.replace("\"", "\"\"")}\""
+    }
+
     // ── Incoming / parsing ─────────────────────────────────────────────────
 
     private fun appendIncoming(chunk: String) {
@@ -416,6 +507,41 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             ParseMode.BleGatt -> parseBleInto(newLines, BleMode.Advertisers, BleKind.Gatt)
         }
         if (_tracking.value != null) feedTracking(newLines)
+        if (_wardrivingActive.value) feedWardrive(newLines)
+    }
+
+    private fun feedWardrive(newLines: List<String>) {
+        var newFix: GpsFix? = null
+        val newObs = mutableListOf<WardriveObservation>()
+        for (line in newLines) {
+            GhostParser.parseGpsLine(line)?.let { newFix = it }
+            GhostParser.parseWdstreamLine(line)?.let { newObs.add(it) }
+        }
+        newFix?.let { fix ->
+            _gpsFix.value = fix
+            _gpsTrail.update { prev ->
+                val last = prev.lastOrNull()
+                if (last != null && distanceM(last, fix) < 1.5) prev
+                else (prev + fix).takeLast(MAX_TRAIL_POINTS)
+            }
+        }
+        if (newObs.isNotEmpty()) {
+            _observations.update { prev ->
+                val m = prev.toMutableMap()
+                for (o in newObs) m[o.id] = o
+                m
+            }
+        }
+    }
+
+    private fun distanceM(a: GpsFix, b: GpsFix): Double {
+        val r = 6_371_000.0
+        val la = Math.toRadians(a.lat); val lb = Math.toRadians(b.lat)
+        val dLat = Math.toRadians(b.lat - a.lat); val dLon = Math.toRadians(b.lon - a.lon)
+        val h = kotlin.math.sin(dLat / 2).let { it * it } +
+            kotlin.math.cos(la) * kotlin.math.cos(lb) *
+            kotlin.math.sin(dLon / 2).let { it * it }
+        return 2 * r * kotlin.math.asin(kotlin.math.sqrt(h))
     }
 
     private fun feedTracking(newLines: List<String>) {

@@ -168,6 +168,129 @@ object GhostParser {
         return v.takeIf { it in -110..0 }
     }
 
+    /**
+     * Extract a GPS fix from a `gpsinfo` line or an embedded wdstream line.
+     * Accepts "Lat: 37.123 Lon: -122.456" variants, "lat=... lon=..." pairs,
+     * and "37.123,-122.456" bare decimal pairs.
+     *
+     * NMEA raw sentences are NOT fully parsed — GhostESP emits formatted
+     * values for `gpsinfo`.
+     */
+    fun parseGpsLine(raw: String): GpsFix? {
+        val line = stripAnsi(raw).trim()
+        if (line.isBlank()) return null
+
+        var lat: Double? = null
+        var lon: Double? = null
+
+        val labeled = Regex(
+            """(?i)lat(?:itude)?\s*[:=]\s*(-?\d+\.\d+).{0,40}?lon(?:gitude)?\s*[:=]\s*(-?\d+\.\d+)"""
+        ).find(line)
+        if (labeled != null) {
+            lat = labeled.groupValues[1].toDoubleOrNull()
+            lon = labeled.groupValues[2].toDoubleOrNull()
+        } else {
+            val labeledShort = Regex(
+                """(?i)\blat\s*[:=]\s*(-?\d+\.\d+).{0,80}?\blon\s*[:=]\s*(-?\d+\.\d+)"""
+            ).find(line)
+            if (labeledShort != null) {
+                lat = labeledShort.groupValues[1].toDoubleOrNull()
+                lon = labeledShort.groupValues[2].toDoubleOrNull()
+            } else {
+                // Bare decimal pair: "37.123, -122.456"
+                val bare = Regex("""(-?\d{1,2}\.\d{3,8})[\s,;|]+(-?\d{1,3}\.\d{3,8})""").find(line)
+                if (bare != null) {
+                    val a = bare.groupValues[1].toDoubleOrNull()
+                    val b = bare.groupValues[2].toDoubleOrNull()
+                    if (a != null && b != null && a in -90.0..90.0 && b in -180.0..180.0) {
+                        lat = a; lon = b
+                    }
+                }
+            }
+        }
+        if (lat == null || lon == null) return null
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+
+        val sats = Regex("""(?i)sat(?:ellites)?\s*[:=]?\s*(\d{1,2})""").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        val alt = Regex("""(?i)alt(?:itude)?\s*[:=]?\s*(-?\d+\.?\d*)""").find(line)
+            ?.groupValues?.get(1)?.toDoubleOrNull()
+        val speed = Regex("""(?i)speed\s*[:=]?\s*(-?\d+\.?\d*)""").find(line)
+            ?.groupValues?.get(1)?.toDoubleOrNull()
+
+        return GpsFix(
+            tMs = System.currentTimeMillis(),
+            lat = lat,
+            lon = lon,
+            altM = alt,
+            speedMps = speed,
+            satellites = sats,
+            hasFix = true,
+        )
+    }
+
+    /**
+     * Parse a wdstream observation line. Accepts a few shapes:
+     *   "WIFI,AA:BB:CC:DD:EE:FF,SSID,-45,6,WPA2,37.123,-122.123"
+     *   "BLE,11:22:33:44:55:66,Name,-67,37.123,-122.123"
+     *   "wifi bssid=... ssid=... rssi=-45 ch=6 lat=37.1 lon=-122.1"
+     *   "{\"type\":\"wifi\",\"bssid\":\"...\",\"ssid\":\"...\",\"rssi\":-45,\"ch\":6,\"lat\":37.1,\"lon\":-122.1}"
+     */
+    fun parseWdstreamLine(raw: String): WardriveObservation? {
+        val line = stripAnsi(raw).trim()
+        if (line.length < 20) return null
+        val mac = macRegex.find(line)?.value?.uppercase() ?: return null
+
+        val lat: Double
+        val lon: Double
+        val gpsPair = Regex(
+            """(?i)(?:lat(?:itude)?\s*[:=]\s*)?(-?\d{1,2}\.\d{3,8})[\s,;|"]+(?:lon(?:gitude)?\s*[:=]\s*)?(-?\d{1,3}\.\d{3,8})"""
+        ).findAll(line).firstOrNull { m ->
+            val a = m.groupValues[1].toDoubleOrNull()
+            val b = m.groupValues[2].toDoubleOrNull()
+            a != null && b != null && a in -90.0..90.0 && b in -180.0..180.0
+        } ?: return null
+        lat = gpsPair.groupValues[1].toDouble()
+        lon = gpsPair.groupValues[2].toDouble()
+
+        val kind = when {
+            Regex("(?i)\\bwifi\\b|\\bap\\b|\\bbssid\\b").containsMatchIn(line) -> ObservationKind.WifiAp
+            Regex("(?i)\\bsta\\b|\\bstation\\b").containsMatchIn(line) -> ObservationKind.WifiStation
+            Regex("(?i)\\bble\\b").containsMatchIn(line) -> ObservationKind.Ble
+            else -> ObservationKind.WifiAp
+        }
+
+        val rssi = rssiRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
+        val channel = Regex("""(?i)\bch(?:annel)?\s*[:=]?\s*(\d{1,3})""").find(line)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        val security = securityWords.firstOrNull { line.uppercase().contains(Regex("\\b${Regex.escape(it)}\\b")) }
+
+        val quotedName = Regex("[\"']([^\"']{1,80})[\"']").find(line)?.groupValues?.get(1)
+        val name = quotedName ?: run {
+            val fields = line.split(',', '|').map { it.trim() }
+            fields.firstOrNull { f ->
+                f.isNotBlank() &&
+                    macRegex.find(f) == null &&
+                    f.toDoubleOrNull() == null &&
+                    f.uppercase() !in securityWords &&
+                    f.uppercase() !in setOf("WIFI", "WIFIAP", "AP", "STA", "STATION", "BLE") &&
+                    Regex("""-?\d+\.\d+""").matches(f).not()
+            }
+        }
+
+        return WardriveObservation(
+            tMs = System.currentTimeMillis(),
+            kind = kind,
+            id = mac,
+            name = name?.takeIf { it.isNotBlank() },
+            rssi = rssi,
+            channel = channel,
+            security = security?.uppercase(),
+            lat = lat,
+            lon = lon,
+        )
+    }
+
     fun parseStationLine(raw: String): WifiStation? {
         val line = stripAnsi(raw).trimEnd()
         if (line.isBlank()) return null

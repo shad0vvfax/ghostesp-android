@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -75,12 +76,18 @@ fun MainScreen(vm: GhostViewModel) {
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
-                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                    label = { Text("Commands") },
+                    icon = { Icon(Icons.Default.Map, contentDescription = null) },
+                    label = { Text("Wardrive") },
                 )
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
+                    icon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    label = { Text("Commands") },
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
                     icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
                     label = { Text("Terminal") },
                 )
@@ -95,8 +102,9 @@ fun MainScreen(vm: GhostViewModel) {
             when (tab) {
                 0 -> TargetsScreen(vm, PaddingValues(0.dp))
                 1 -> BleScreen(vm, PaddingValues(0.dp))
-                2 -> CommandsScreen(vm, PaddingValues(0.dp))
-                3 -> TerminalScreen(vm, PaddingValues(0.dp))
+                2 -> WardriveScreen(vm, PaddingValues(0.dp))
+                3 -> CommandsScreen(vm, PaddingValues(0.dp))
+                4 -> TerminalScreen(vm, PaddingValues(0.dp))
             }
         }
     }

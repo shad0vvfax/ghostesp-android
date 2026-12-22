@@ -1,0 +1,256 @@
+package com.ghostesp.companion.ui
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ghostesp.companion.data.ObservationKind
+import com.ghostesp.companion.data.WardriveObservation
+import com.ghostesp.companion.serial.ConnectionState
+import com.ghostesp.companion.ui.components.WardriveMap
+import com.ghostesp.companion.vm.GhostViewModel
+import java.util.Locale
+
+@Composable
+fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
+    val state by vm.state.collectAsState()
+    val active by vm.wardrivingActive.collectAsState()
+    val fix by vm.gpsFix.collectAsState()
+    val trail by vm.gpsTrail.collectAsState()
+    val obs by vm.observations.collectAsState()
+    val context = LocalContext.current
+
+    val exporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv"),
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val rows = vm.exportWardriveCsv(uri)
+        Toast.makeText(
+            context,
+            if (rows != null) "Exported $rows rows" else "Export failed",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        if (state != ConnectionState.Connected) {
+            Text(
+                text = "Not connected. Plug in the board and tap Connect.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!active) {
+                Button(onClick = { vm.startWardriving() }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Start")
+                }
+            } else {
+                OutlinedButton(onClick = { vm.stopWardriving() }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Stop, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
+            }
+            TextButton(onClick = { vm.clearWardriveData() }) { Text("Clear") }
+            TextButton(onClick = {
+                val fx = fix
+                val pos: Pair<Double, Double>? = fx?.let { it.lat to it.lon }
+                    ?: obs.values.maxByOrNull { it.rssi ?: -200 }?.let { it.lat to it.lon }
+                if (pos == null) {
+                    Toast.makeText(context, "No position yet", Toast.LENGTH_SHORT).show()
+                } else {
+                    val (lat, lon) = pos
+                    val uri = Uri.parse(
+                        String.format(Locale.US, "geo:0,0?q=%.6f,%.6f(GhostESP)", lat, lon)
+                    )
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        .onFailure { Toast.makeText(context, "No maps app", Toast.LENGTH_SHORT).show() }
+                }
+            }) {
+                Icon(Icons.Default.Map, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Open in Maps")
+            }
+        }
+
+        StatusRow(
+            active = active,
+            lat = fix?.lat,
+            lon = fix?.lon,
+            sats = fix?.satellites,
+            observations = obs.size,
+            trailPoints = trail.size,
+        )
+
+        HorizontalDivider()
+
+        Card(
+            modifier = Modifier.fillMaxWidth().height(260.dp).padding(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            if (trail.isEmpty() && obs.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (active) "Waiting for GPS fix…" else "Tap Start to begin wardriving",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                WardriveMap(
+                    trail = trail,
+                    observations = obs.values,
+                    currentFix = fix,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { exporter.launch("wardrive-${System.currentTimeMillis()}.csv") },
+                enabled = obs.isNotEmpty(),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Default.FileDownload, contentDescription = null)
+                Spacer(Modifier.width(4.dp))
+                Text("Export CSV")
+            }
+        }
+
+        Text(
+            text = "Observations (${obs.size})",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val sorted = obs.values.sortedByDescending { it.rssi ?: Int.MIN_VALUE }
+            items(sorted, key = { it.id }) { o -> ObsRow(o) }
+        }
+    }
+}
+
+@Composable
+private fun StatusRow(
+    active: Boolean,
+    lat: Double?,
+    lon: Double?,
+    sats: Int?,
+    observations: Int,
+    trailPoints: Int,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = if (active) "Live" else "Idle",
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = if (lat != null && lon != null)
+                String.format(Locale.US, "%.5f, %.5f", lat, lon) else "no fix",
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+        )
+        sats?.let { Text("sats $it", style = MaterialTheme.typography.labelSmall) }
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "$observations obs · $trailPoints pts",
+            style = MaterialTheme.typography.labelSmall,
+        )
+    }
+}
+
+@Composable
+private fun ObsRow(o: WardriveObservation) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = kindTag(o.kind),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.width(44.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = o.name ?: "(no name)",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+            )
+            Text(
+                text = o.id,
+                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        Text(
+            text = o.rssi?.let { "$it dBm" } ?: "—",
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            modifier = Modifier.width(72.dp),
+        )
+    }
+}
+
+private fun kindTag(k: ObservationKind) = when (k) {
+    ObservationKind.WifiAp -> "WiFi"
+    ObservationKind.WifiStation -> "STA"
+    ObservationKind.Ble -> "BLE"
+}
