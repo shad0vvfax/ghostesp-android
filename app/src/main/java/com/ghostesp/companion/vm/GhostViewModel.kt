@@ -81,8 +81,15 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // prompt echo that gets concatenated with the first AP header
     // ("ghost> list -a[0] SSID: ...") still fires.
     private val blockStart = Regex("""\[(\d+)\]\s*(?:SSID|BSSID|MAC|Advertiser|Station|White|Found|Hidden)""", RegexOption.IGNORE_CASE)
+    // Station-mode blocks must mention Station/STA/MAC. scansta prints a
+    // "Known AP BSSIDs for Station Scan" preamble with lines like
+    //   [0] BSSID: aa:bb:... , SSID: foo
+    // which are APs, not stations. Using `blockStart` here would open false
+    // station blocks for each of those, so we restrict Station mode.
+    private val stationBlockStart = Regex("""\[(\d+)\]\s*(?:Station|STA|MAC)""", RegexOption.IGNORE_CASE)
     // GhostESP emits stations during `scansta` as "New Station:" blocks with
-    // labeled fields but no "[N]" index.
+    // labeled fields but no "[N]" index. The first one is on the same line as
+    // the colored `ghost>` prompt echo, so ANSI strip is applied before match.
     private val stationHeader = Regex("""^\s*(?:ghost>\s*)?New\s+Station\s*:""", RegexOption.IGNORE_CASE)
     private var nextSynthStationIndex: Int = 0
     private val continuationField = Regex(
@@ -889,8 +896,11 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private fun feedStationBlocks(newLines: List<String>) {
         var changed = false
         for (raw in newLines) {
-            val line = raw.trimEnd()
-            val isIndexedStart = blockStart.containsMatchIn(line)
+            // Strip the ANSI prompt-echo noise before matching. The firmware
+            // sometimes emits "<ANSI>ghost<ANSI>> New Station:" as a single
+            // line; without pre-strip the stationHeader regex misses it.
+            val line = GhostParser.stripAnsi(raw.trimEnd())
+            val isIndexedStart = stationBlockStart.containsMatchIn(line)
             val isNewStation = stationHeader.containsMatchIn(line)
             if (isIndexedStart || isNewStation) {
                 if (flushStationBlock()) changed = true

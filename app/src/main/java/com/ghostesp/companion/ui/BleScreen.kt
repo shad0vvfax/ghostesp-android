@@ -116,7 +116,7 @@ private fun ParseMode.toBleMode(): BleMode? = when (this) {
 }
 
 private fun bleModeLabel(mode: BleMode) = when (mode) {
-    BleMode.Advertisers -> "Advertisers"
+    BleMode.Advertisers -> "Adverts"
     BleMode.AirTags -> "AirTags"
     BleMode.Detected -> "Detected"
     BleMode.Flippers -> "Flippers"

@@ -561,7 +561,7 @@ object GhostParser {
         return WifiStation(idx, mac, apMac, rssi, channel)
     }
 
-    private fun stripAnsi(s: String): String = s
+    internal fun stripAnsi(s: String): String = s
         .replace(Regex("""\u001B\[[0-?]*[ -/]*[@-~]"""), "")
         // Bare ANSI SGR sequences without the ESC byte (seen in GhostESP output
         // when the leading \u001B is dropped by the display layer but the
