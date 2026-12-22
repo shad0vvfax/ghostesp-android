@@ -427,14 +427,29 @@ object GhostParser {
         )
     }
 
+    /**
+     * Parse one station block. Handles two shapes:
+     *
+     *   [0] MAC: AA:..., AP: BB:..., RSSI: -50, Channel: 6   (classic)
+     *
+     *   New Station:  Station: 7C:57:58:27:BC:9B,  STA Vendor: Unknown,
+     *                 Associated AP: TPL-sfx-5,  AP BSSID: 92:07:1D:6E:36:C4,
+     *                 AP Vendor: Unknown                       (scansta live)
+     *
+     * When no "[N]" index is present, index is returned as -1 so the caller
+     * can assign a synthesized one.
+     */
     fun parseStationBlock(joined: String): WifiStation? {
         val line = stripAnsi(joined).trim()
         if (line.isBlank()) return null
 
-        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        val macMatch = Regex("(?i)\\b(?:mac|sta(?:tion)?)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+        val idx = leadingIndex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+        // Prefer labeled "Station:" / "MAC:" for the client MAC.
+        val macMatch = Regex("(?i)\\b(?:station|sta|mac)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
             ?.groupValues?.get(1)
-        val apMatch = Regex("(?i)\\b(?:ap|bssid)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
+        // Prefer labeled "AP BSSID:" / "AP:" / "BSSID:" for the AP MAC.
+        val apMatch = Regex("(?i)\\b(?:ap\\s+bssid|bssid|ap)\\s*[:=]\\s*(${macRegex.pattern})").find(line)
             ?.groupValues?.get(1)
 
         val macs = macRegex.findAll(line).map { it.value.uppercase() }.toList()

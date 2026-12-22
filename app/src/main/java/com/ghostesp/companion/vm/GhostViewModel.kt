@@ -73,9 +73,16 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val bleBlockLines: MutableList<String> = mutableListOf()
     private var bleBlockMode: BleMode? = null
     private var bleBlockDefaultKind: BleKind = BleKind.Unknown
-    private val blockStart = Regex("""^\s*(?:ghost>\s*)?\[(\d+)\]""")
+    // Tolerant block-start: match "[N]" anywhere in a normalized line so a
+    // prompt echo that gets concatenated with the first AP header
+    // ("ghost> list -a[0] SSID: ...") still fires.
+    private val blockStart = Regex("""\[(\d+)\]\s*(?:SSID|BSSID|MAC|Advertiser|Station|White|Found|Hidden)""", RegexOption.IGNORE_CASE)
+    // GhostESP emits stations during `scansta` as "New Station:" blocks with
+    // labeled fields but no "[N]" index.
+    private val stationHeader = Regex("""^\s*(?:ghost>\s*)?New\s+Station\s*:""", RegexOption.IGNORE_CASE)
+    private var nextSynthStationIndex: Int = 0
     private val continuationField = Regex(
-        """^\s*(SSID|BSSID|RSSI|Channel|Security|MAC|AP|STA(?:TION)?|VENDOR|KIND|TYPE|NAME|SVC|MFG)\s*[:=]""",
+        """^\s*(SSID|BSSID|RSSI|Channel|Security|MAC|AP|STA(?:TION)?|VENDOR|KIND|TYPE|NAME|SVC|MFG|Associated\s+AP)\s*[:=]""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -214,19 +221,37 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun scanAndListAps(seconds: Int = 10) {
         viewModelScope.launch {
-            send("scanap $seconds")
+            // Prime the AP parser BEFORE the scan so that scanap's live
+            // "[0] SSID: ...," blocks are consumed. The follow-up list -a was
+            // dropping [0] because its header line was missing in some
+            // firmware builds.
+            startListing(ParseMode.Aps) {
+                apStaging.clear()
+                apBlockLines.clear()
+                _aps.value = emptyList()
+                nextSynthStationIndex = 0
+                send("scanap $seconds")
+            }
             delay(seconds * 1000L + 500L)
-            refreshAps()
+            send("list -a")
         }
     }
 
     fun scanAndListStations(seconds: Int = 20) {
         viewModelScope.launch {
-            send("scansta")
+            // Prime the station parser BEFORE scansta so the live
+            // "New Station:" blocks are captured; list -s is often incomplete.
+            startListing(ParseMode.Stations) {
+                stationStaging.clear()
+                stationBlockLines.clear()
+                _stations.value = emptyList()
+                nextSynthStationIndex = 0
+                send("scansta")
+            }
             delay(seconds * 1000L)
             send("stopscan")
             delay(300)
-            refreshStations()
+            send("list -s")
         }
     }
 
@@ -764,7 +789,9 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         var changed = false
         for (raw in newLines) {
             val line = raw.trimEnd()
-            if (blockStart.containsMatchIn(line)) {
+            val isIndexedStart = blockStart.containsMatchIn(line)
+            val isNewStation = stationHeader.containsMatchIn(line)
+            if (isIndexedStart || isNewStation) {
                 if (flushStationBlock()) changed = true
                 stationBlockLines.add(line)
             } else if (stationBlockLines.isNotEmpty() &&
@@ -788,7 +815,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         val joined = stationBlockLines.joinToString(" ") { it.trim() }
         stationBlockLines.clear()
         val st = GhostParser.parseStationBlock(joined) ?: return false
-        stationStaging[st.index] = st
+        // When the firmware didn't give an index (New Station: blocks), use a
+        // synthesized one so each station lands in its own staging slot.
+        val stored = if (st.index < 0) st.copy(index = nextSynthStationIndex++) else st
+        stationStaging[stored.index] = stored
         return true
     }
 
