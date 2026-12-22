@@ -105,9 +105,19 @@ class EspRomFlasher(
         repeat(tries) { attempt ->
             try {
                 sendCommand(CMD_SYNC, payload, checksum = 0)
-                // ROM replies with several SYNC packets back; swallow them.
-                repeat(3) {
-                    runCatching { readResponse(CMD_SYNC) }
+                // First SYNC reply lands quickly.
+                readResponse(CMD_SYNC, timeoutMs = 400)
+                // The ROM then emits a burst of further SYNC echoes. Drain
+                // them with a short per-read timeout so the queue is empty
+                // before we send the next command. If we leave any behind,
+                // the next command's reply read picks up a stale SYNC echo
+                // instead of its own answer.
+                while (true) {
+                    val more = runCatching { readSlipPacket(80) }.getOrNull() ?: break
+                    // Keep draining anything that looks like a SYNC echo or
+                    // noise frame; bail out of the drain loop when nothing
+                    // more arrives in 80 ms.
+                    if (more.size < 2) continue
                 }
                 return
             } catch (t: Throwable) {
@@ -205,30 +215,31 @@ class EspRomFlasher(
     }
 
     private fun readResponse(expectedCmd: Byte, timeoutMs: Int = READ_TIMEOUT_MS): ByteArray {
-        val packet = readSlipPacket(timeoutMs)
-            ?: throw IllegalStateException(
-                "Timed out waiting for 0x${(expectedCmd.toInt() and 0xFF).toString(16)} response"
-            )
-        if (packet.size < 10) {
-            throw IllegalStateException("Short bootloader reply (${packet.size} bytes)")
+        // Skip stray SYNC echoes and any malformed frames; wait up to
+        // [timeoutMs] in total for the real reply.
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val remaining = (deadline - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+            val packet = readSlipPacket(remaining)
+                ?: throw IllegalStateException(
+                    "Timed out waiting for 0x${(expectedCmd.toInt() and 0xFF).toString(16)} response"
+                )
+            if (packet.size < 10 || packet[0] != DIR_RESPONSE) continue  // noise frame, keep looking
+            val gotCmd = packet[1]
+            if (expectedCmd != CMD_SYNC && gotCmd == CMD_SYNC) continue  // leftover SYNC echo
+            if (expectedCmd != CMD_SYNC && gotCmd != expectedCmd) {
+                throw IllegalStateException(
+                    "Reply for wrong cmd: want 0x${(expectedCmd.toInt() and 0xFF).toString(16)}, " +
+                        "got 0x${(gotCmd.toInt() and 0xFF).toString(16)}"
+                )
+            }
+            val status = packet[packet.size - 2].toInt() and 0xFF
+            val err = packet[packet.size - 1].toInt() and 0xFF
+            if (status != 0) {
+                throw IllegalStateException("Bootloader returned error $err (status $status)")
+            }
+            return packet
         }
-        if (packet[0] != DIR_RESPONSE) {
-            throw IllegalStateException("Bad direction byte: ${packet[0].toInt() and 0xFF}")
-        }
-        // Allow SYNC to respond with any cmd byte in its "echoed" reply.
-        if (expectedCmd != CMD_SYNC && packet[1] != expectedCmd) {
-            throw IllegalStateException(
-                "Reply for wrong cmd: want 0x${(expectedCmd.toInt() and 0xFF).toString(16)}, " +
-                    "got 0x${(packet[1].toInt() and 0xFF).toString(16)}"
-            )
-        }
-        // Last two bytes are status, error.
-        val status = packet[packet.size - 2].toInt() and 0xFF
-        val err = packet[packet.size - 1].toInt() and 0xFF
-        if (status != 0) {
-            throw IllegalStateException("Bootloader returned error $err (status $status)")
-        }
-        return packet
     }
 
     /**
