@@ -80,7 +80,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // Tolerant block-start: match "[N]" anywhere in a normalized line so a
     // prompt echo that gets concatenated with the first AP header
     // ("ghost> list -a[0] SSID: ...") still fires.
-    private val blockStart = Regex("""\[(\d+)\]\s*(?:SSID|BSSID|MAC|Advertiser|Station|White|Found|Hidden)""", RegexOption.IGNORE_CASE)
+    private val blockStart = Regex("""\[(\d+)\]\s*(?:SSID|BSSID|MAC|Advertiser|iBeacon|Beacon|Station|White|Found|Hidden)""", RegexOption.IGNORE_CASE)
     // Station-mode blocks must mention Station/STA/MAC. scansta prints a
     // "Known AP BSSIDs for Station Scan" preamble with lines like
     //   [0] BSSID: aa:bb:... , SSID: foo

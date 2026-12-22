@@ -508,7 +508,10 @@ object GhostParser {
                     !Regex("^MFG\\s+0x", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
                     !Regex("^SVC\\s+", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
                     !Regex("-?\\d+\\s*dBm", RegexOption.IGNORE_CASE).containsMatchIn(f) &&
-                    !Regex("^-?\\d+$").matches(f)
+                    !Regex("^-?\\d+$").matches(f) &&
+                    // iBeacon payload fields like "Major 1 Minor 0" aren't a
+                    // device name.
+                    !Regex("^(?:Major|Minor)\\s+\\d+", RegexOption.IGNORE_CASE).containsMatchIn(f)
             }
         }
         if (name != null && macRegex.containsMatchIn(name!!)) name = null
