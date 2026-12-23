@@ -7,6 +7,12 @@
 
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- osmdroid needs INTERNET to fetch tile images and NETWORK_STATE
+         to know when to skip fetches while offline. Tiles are cached to
+         the app's private files dir (osmdroid writes to a subdir) so
+         no external-storage permission is needed on modern Android. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="true"

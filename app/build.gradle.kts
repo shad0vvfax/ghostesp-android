@@ -57,5 +57,6 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.usb.serial)
     implementation(libs.play.services.location)
+    implementation(libs.osmdroid.android)
     debugImplementation(libs.androidx.ui.tooling)
 }
