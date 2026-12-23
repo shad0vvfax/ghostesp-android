@@ -1044,18 +1044,56 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
-        val app = getApplication<Application>()
         val started = System.currentTimeMillis()
         try {
             appendLine("! Flashing firmware (${bytes.size} bytes at offset 0x${offset.toString(16)})")
+
+            // The ESP32-S3 USB-serial-JTAG peripheral is owned by the
+            // running GhostESP firmware once it boots, and firmware's CDC
+            // driver eats DTR/RTS line-control changes -- so our flasher's
+            // DTR/RTS "reset to bootloader" dance does nothing. The ROM
+            // never gets control, and our SYNC frames hit the firmware's
+            // shell (which silently discards them) instead of the ROM
+            // bootloader. Flash "succeeds" without writing a byte.
+            //
+            // Ask the firmware to flip the RTC force-download-boot bit and
+            // restart. On the next boot the ROM owns USB, SYNC lands in
+            // the right place, and FLASH_DATA actually writes.
+            _flashState.value = FlashState.Resetting
+            appendLine("! Asking firmware to reboot into download mode (reboot_dl)")
+            send("reboot_dl")
+            // Wait for the firmware to actually drop its USB endpoint. If
+            // the firmware doesn't know the command (first-time flash from
+            // an older build), the chip stays up and we never see
+            // Disconnected -- fall back to asking the user to put the
+            // chip into download mode by hand (hold BOOT, tap RESET).
+            val dropped = awaitDisconnected(maxWaitMs = 3_000)
+            if (!dropped) {
+                throw IllegalStateException(
+                    "Firmware didn't accept reboot_dl (it's probably an older build). " +
+                        "On the board: hold the BOOT button, tap RESET, release BOOT, " +
+                        "then open this Flash dialog again."
+                )
+            }
+            runCatching { serial.disconnect() }
+            // Chip comes back as the ROM USB-serial-JTAG device with the
+            // same descriptors. Wait for the manifest-filter auto-connect
+            // to put us back in Connected.
+            val reconnected = awaitConnected(maxWaitMs = 12_000)
+            if (!reconnected) {
+                throw IllegalStateException(
+                    "Chip rebooted but didn't re-connect within 12 s. If Android showed \"Open GhostESP\" dialog, tap OK and try Flash again."
+                )
+            }
+
             // Keep the IO pump paused for the whole flash so it doesn't
             // race with our protocol reads.
             withContext(Dispatchers.IO) {
                 serial.withExclusivePort { port ->
                     val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
-                    _flashState.value = FlashState.Resetting
-                    flasher.resetToBootloader()
                     _flashState.value = FlashState.Syncing
+                    // No hardware reset needed: reboot_dl already put the
+                    // chip in ROM download mode.
                     flasher.sync()
                     flasher.flashImage(
                         image = bytes,
@@ -1093,6 +1131,25 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
         }
+    }
+
+    private suspend fun awaitConnected(maxWaitMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (state.value == ConnectionState.Connected) return true
+            delay(200)
+        }
+        return false
+    }
+
+    private suspend fun awaitDisconnected(maxWaitMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (state.value == ConnectionState.Disconnected ||
+                state.value == ConnectionState.Error) return true
+            delay(100)
+        }
+        return false
     }
 
     private fun loadFlashImage(uri: Uri): ByteArray {
