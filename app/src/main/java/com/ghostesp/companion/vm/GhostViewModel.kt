@@ -1079,6 +1079,20 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             val took = System.currentTimeMillis() - started
             _flashState.value = FlashState.Done(bytes.size.toLong(), took)
             appendLine("! Flash complete: ${bytes.size} bytes in ${took / 1000}s. Device rebooted.")
+            // The ESP32-S3's native USB-CDC endpoint disappears and
+            // re-enumerates when the chip resets into the new firmware, so
+            // the UsbSerialPort handle we were holding is dead. Drop it and
+            // open a fresh one once the host re-sees the device. Without
+            // this the terminal looks "Connected" but every write returns
+            // rc=-1 until the user unplugs and replugs.
+            appendLine("! Reconnecting serial after reboot...")
+            runCatching { serial.disconnect() }
+            // USB re-enumeration on the Android side usually settles within
+            // ~1.5 s. A single reconnect attempt after that window is enough
+            // in the common case; the user can hit Connect again if the
+            // device took longer.
+            delay(1800)
+            runCatching { serial.connect() }
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")

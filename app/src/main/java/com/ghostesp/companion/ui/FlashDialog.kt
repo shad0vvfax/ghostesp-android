@@ -102,9 +102,12 @@ private fun FlashBody(state: FlashState) {
                 Column {
                     Text("Done.", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
-                    Text("Wrote $kb KB in ${sec}s. Board rebooted.",
+                    Text(
+                        "Wrote $kb KB in ${sec}s. Board rebooted. The app is reconnecting the serial port automatically.\n\n" +
+                            "If the terminal stays silent for more than a few seconds, unplug and replug the USB cable then tap Connect.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             is FlashState.Error -> {
