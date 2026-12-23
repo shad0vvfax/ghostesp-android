@@ -1079,54 +1079,19 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             val took = System.currentTimeMillis() - started
             _flashState.value = FlashState.Done(bytes.size.toLong(), took)
             appendLine("! Flash complete: ${bytes.size} bytes in ${took / 1000}s. Device rebooted.")
-            // The ESP32-S3's native USB-CDC endpoint disappears and
-            // re-enumerates when the chip resets into the new firmware, so
-            // the UsbSerialPort handle we were holding is dead. Drop it and
-            // open a fresh one once the host re-sees the device. Without
-            // this the terminal looks "Connected" but every write returns
-            // rc=-1 until the user unplugs and replugs.
-            appendLine("! Reconnecting serial after reboot...")
+            // The ESP32-S3's native USB-CDC endpoint disappears when the
+            // chip resets. Drop the stale handle now so writes don't fail
+            // against a dead endpoint. The UsbSerialManager's runtime
+            // BroadcastReceiver will re-open on the next USB_DEVICE_ATTACHED
+            // -- which fires both when Android sees the chip re-enumerate
+            // and when the user physically replugs. On hosts that don't
+            // detect the soft re-enumeration, the user needs to unplug and
+            // replug: the FlashState.Done message tells them so.
             runCatching { serial.disconnect() }
-            // USB re-enumeration on the Android side can take 2-5 s after
-            // the chip resets into the new firmware. One connect attempt
-            // after a fixed delay misses the window on slower devices, so
-            // poll listDevices() and reconnect as soon as the device
-            // reappears. Give up after ~8 s; the user can hit Connect
-            // manually if their host took even longer.
-            delay(1500)
-            val reconnected = awaitDeviceAndConnect(maxWaitMs = 8000)
-            if (!reconnected) {
-                appendLine("! Serial did not come back on its own. Unplug/replug and tap Connect.")
-            }
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
         }
-    }
-
-    /**
-     * Poll for a USB-serial device every ~500 ms and open it as soon as the
-     * host re-enumerates. Returns true when a device was found AND the
-     * serial manager transitioned out of Disconnected; false on timeout.
-     */
-    private suspend fun awaitDeviceAndConnect(maxWaitMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + maxWaitMs
-        while (System.currentTimeMillis() < deadline) {
-            val devices = runCatching { serial.listDevices() }.getOrDefault(emptyList())
-            if (devices.isNotEmpty()) {
-                serial.connect(devices.first())
-                // Give the open path a moment; if it enters Connected, we're done.
-                repeat(10) {
-                    if (state.value == ConnectionState.Connected) return true
-                    delay(150)
-                }
-                // Permission prompt or still opening: treat as a success so we
-                // don't keep opening new connect() attempts behind the user.
-                if (state.value != ConnectionState.Disconnected) return true
-            }
-            delay(500)
-        }
-        return false
     }
 
     private fun loadFlashImage(uri: Uri): ByteArray {
@@ -1183,6 +1148,6 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         phoneGps.stop()
-        serial.disconnect()
+        serial.shutdown()
     }
 }

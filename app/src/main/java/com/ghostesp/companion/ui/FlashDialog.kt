@@ -103,8 +103,8 @@ private fun FlashBody(state: FlashState) {
                     Text("Done.", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Wrote $kb KB in ${sec}s. Board rebooted. The app is reconnecting the serial port automatically.\n\n" +
-                            "If the terminal stays silent for more than a few seconds, unplug and replug the USB cable then tap Connect.",
+                        "Wrote $kb KB in ${sec}s. The board rebooted into the new firmware.\n\n" +
+                            "Next step: unplug the USB cable and plug it back in. Android does not always see the ESP32-S3's internal USB reset, so a physical replug is needed to get a fresh serial port. When you replug, the app reconnects on its own -- just tap OK on the \"Open GhostESP\" prompt if Android shows one.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

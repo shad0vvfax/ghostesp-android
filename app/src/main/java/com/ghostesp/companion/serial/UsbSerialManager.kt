@@ -44,6 +44,69 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
     private val executor = Executors.newSingleThreadExecutor()
     private var permissionReceiver: BroadcastReceiver? = null
     private var pendingDriver: UsbSerialDriver? = null
+    private var attachReceiver: BroadcastReceiver? = null
+    // When true, USB_DEVICE_ATTACHED is treated as a reconnect trigger for
+    // the last known device (e.g. after we flashed firmware and the chip
+    // reset its own USB-CDC endpoint). The MainActivity's manifest filter
+    // also launches the app on physical replug, so this is the all-paths
+    // auto-reconnect.
+    private var wantAutoReconnect = true
+
+    init {
+        registerAttachReceiver()
+    }
+
+    private fun registerAttachReceiver() {
+        if (attachReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                        // Device (re)appeared. If we're not already connected
+                        // and auto-reconnect is on, try to open it. Static
+                        // manifest filters on this action only dispatch to
+                        // the Activity launcher dialog -- a runtime receiver
+                        // is the only way we see this event without the user
+                        // tapping OK on a system prompt each time.
+                        if (!wantAutoReconnect) return
+                        if (_state.value == ConnectionState.Connected ||
+                            _state.value == ConnectionState.Opening ||
+                            _state.value == ConnectionState.RequestingPermission) return
+                        scope.launch {
+                            // Give the USB stack a moment to settle the
+                            // descriptor before we probe.
+                            kotlinx.coroutines.delay(200)
+                            runCatching { connect() }
+                        }
+                    }
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        // Our device went away (physical unplug, or chip USB
+                        // peripheral re-enumerated on reset). Drop the stale
+                        // port so writes stop erroring with "get_status
+                        // request failed" against a dead endpoint.
+                        if (_state.value == ConnectionState.Connected) {
+                            disconnect()
+                        }
+                    }
+                }
+            }
+        }
+        attachReceiver = receiver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            appContext.registerReceiver(receiver, filter)
+        }
+    }
+
+    fun setAutoReconnectEnabled(enabled: Boolean) {
+        wantAutoReconnect = enabled
+    }
 
     private val _state = MutableStateFlow(ConnectionState.Disconnected)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -157,6 +220,13 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         port = null
         _state.value = ConnectionState.Disconnected
         _device.value = null
+    }
+
+    /** Called from the owning ViewModel when it goes away for good. */
+    fun shutdown() {
+        disconnect()
+        attachReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+        attachReceiver = null
     }
 
     /**
