@@ -1045,12 +1045,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
         val started = System.currentTimeMillis()
-        // Fingerprint the image upfront so a mis-picked zip can be caught
-        // from the terminal log alone. MD5 over 3-4 MB on a phone takes
-        // ~100 ms, which is cheap compared to the flash itself.
         val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         val head = bytes.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xFF) }
+        var probeResult = "not captured"
         try {
             appendLine("! Flashing ${bytes.size} bytes at offset 0x${offset.toString(16)}")
             appendLine("!   first-16: $head")
@@ -1115,13 +1113,15 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                             _flashState.value = FlashState.Writing(written, total)
                         },
                     )
+                    probeResult = flasher.verifyProbe
                     flasher.hardReset()
                 }
             }
             val took = System.currentTimeMillis() - started
             _flashState.value = FlashState.Done(bytes.size.toLong(), took, md5)
             appendLine("! Flashed ${bytes.size} bytes in ${took / 1000}s. md5=$md5")
-            appendLine("! If the chip reboots and 'version' shows the same commit as before, the picked file was the same file (not a flasher bug).")
+            appendLine("! First-4KB verify: $probeResult")
+            appendLine("! If probe said 'ok' but boot still shows the old commit, the flash wrote bytes but the chip booted a different partition. Otherwise, something ate the writes.")
             // The ESP32-S3's native USB-CDC endpoint disappears when the
             // chip resets. Drop the stale handle now so writes don't fail
             // against a dead endpoint. The UsbSerialManager's runtime

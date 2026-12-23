@@ -44,6 +44,7 @@ class EspRomFlasher(
         private const val CMD_FLASH_DATA: Byte = 0x03
         private const val CMD_FLASH_END: Byte = 0x04
         private const val CMD_SYNC: Byte = 0x08
+        private const val CMD_SPI_FLASH_MD5: Byte = 0x13
 
         // ROM loader block size (stubless). 1024 is the conservative, universally
         // supported value for FLASH_DATA.
@@ -160,9 +161,47 @@ class EspRomFlasher(
             onProgress(written, total)
         }
 
+        // Tiny proof-of-write: ask the ROM to hash just the first 4 KB
+        // of what we claim we wrote. This is nearly instant and tells us
+        // definitively whether the FLASH_DATA blocks actually landed in
+        // SPI flash (vs. being acked by something else that isn't the
+        // ROM). Soft-fail: if the ROM parse hiccups, log but don't abort.
+        val probeLen = minOf(4096, image.size)
+        val localMd5 = md5HexOf(image.copyOfRange(0, probeLen))
+        val chipMd5 = runCatching { flashMd5(offset, probeLen, timeoutMs = 10_000) }
+        verifyProbe = when {
+            chipMd5.isFailure -> "probe failed: ${chipMd5.exceptionOrNull()?.message}"
+            !chipMd5.getOrThrow().equals(localMd5, ignoreCase = true) ->
+                "MISMATCH (expected $localMd5, chip has ${chipMd5.getOrThrow()})"
+            else -> "ok (first ${probeLen}B match)"
+        }
+
         onPhase(Phase.Finishing)
         flashEnd(stayInLoader = false)
         onPhase(Phase.Done)
+    }
+
+    /** Result of the tiny first-4KB verify probe, set by flashImage. */
+    var verifyProbe: String = "not run"
+        private set
+
+    private fun flashMd5(addr: Int, size: Int, timeoutMs: Int = 10_000): String {
+        val payload = ByteArray(16)
+        writeLe32(payload, 0, addr)
+        writeLe32(payload, 4, size)
+        sendCommand(CMD_SPI_FLASH_MD5, payload, checksum = 0)
+        val packet = readResponse(CMD_SPI_FLASH_MD5, timeoutMs)
+        val digest = packet.copyOfRange(8, packet.size - 2)
+        return when (digest.size) {
+            32 -> String(digest, Charsets.US_ASCII).lowercase()
+            16 -> digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            else -> throw IllegalStateException("MD5 reply len ${digest.size}")
+        }
+    }
+
+    private fun md5HexOf(data: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        return md.digest(data).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     // ---- Protocol primitives ----
