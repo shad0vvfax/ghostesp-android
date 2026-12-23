@@ -125,25 +125,38 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
     fun listDevices(): List<UsbSerialDriver> =
         UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
 
+    // Serialise connect() so the manifest USB_DEVICE_ATTACHED path and the
+    // runtime BroadcastReceiver can't both walk the state machine from
+    // Disconnected concurrently -- without the lock the state check races
+    // and both paths end up requesting permission.
+    private val connectLock = Any()
+
     fun connect() {
-        // Called from the Activity's USB_DEVICE_ATTACHED intent handler
-        // (manifest filter, cold-start / foreground launcher dialog) AND
-        // from our runtime BroadcastReceiver on the same action. Without
-        // this short-circuit, a single physical plug-in fires both paths
-        // and the user sees the permission / launcher dialog twice.
-        if (_state.value != ConnectionState.Disconnected &&
-            _state.value != ConnectionState.Error) return
-        val drivers = listDevices()
-        val driver = drivers.firstOrNull() ?: run {
-            emitError("No USB-serial device found. Plug in your GhostESP board.")
-            return
+        synchronized(connectLock) {
+            if (_state.value != ConnectionState.Disconnected &&
+                _state.value != ConnectionState.Error) return
+            val drivers = listDevices()
+            val driver = drivers.firstOrNull() ?: run {
+                emitError("No USB-serial device found. Plug in your GhostESP board.")
+                return
+            }
+            // Flip state inside the lock so a concurrent caller sees us
+            // leaving Disconnected before the second check reads _state.
+            _state.value = ConnectionState.Opening
+            beginConnect(driver)
         }
-        connect(driver)
     }
 
     fun connect(driver: UsbSerialDriver) {
-        if (_state.value != ConnectionState.Disconnected &&
-            _state.value != ConnectionState.Error) return
+        synchronized(connectLock) {
+            if (_state.value != ConnectionState.Disconnected &&
+                _state.value != ConnectionState.Error) return
+            _state.value = ConnectionState.Opening
+            beginConnect(driver)
+        }
+    }
+
+    private fun beginConnect(driver: UsbSerialDriver) {
         pendingDriver = driver
         val device = driver.device
         _device.value = DeviceInfo(
