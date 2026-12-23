@@ -44,7 +44,16 @@ class EspRomFlasher(
         private const val CMD_FLASH_DATA: Byte = 0x03
         private const val CMD_FLASH_END: Byte = 0x04
         private const val CMD_SYNC: Byte = 0x08
+        private const val CMD_SPI_SET_PARAMS: Byte = 0x0B
+        private const val CMD_SPI_ATTACH: Byte = 0x0D
         private const val CMD_SPI_FLASH_MD5: Byte = 0x13
+
+        // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
+        private const val FLASH_TOTAL_SIZE = 0x1000000 // 16 MB
+        private const val FLASH_BLOCK_SIZE = 64 * 1024
+        private const val FLASH_SECTOR_SIZE = 4 * 1024
+        private const val FLASH_PAGE_SIZE = 256
+        private const val FLASH_STATUS_MASK = 0xFFFF
 
         // ROM loader block size (stubless). 1024 is the conservative, universally
         // supported value for FLASH_DATA.
@@ -144,6 +153,16 @@ class EspRomFlasher(
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ) {
         require(image.isNotEmpty()) { "Empty firmware image" }
+
+        // ESP32-S3 ROM needs these two before FLASH_BEGIN. Without
+        // SPI_ATTACH the ROM accepts FLASH_DATA and acks every block
+        // but silently discards the writes (the SPI controller is not
+        // hooked up to the ROM download path by default). Without
+        // SPI_SET_PARAMS, SPI_FLASH_MD5 times out because the ROM
+        // doesn't know the flash geometry.
+        spiAttach()
+        spiSetParams(FLASH_TOTAL_SIZE)
+
         onPhase(Phase.Erasing)
         val blockCount = (image.size + FLASH_WRITE_SIZE - 1) / FLASH_WRITE_SIZE
         flashBegin(image.size, blockCount, offset)
@@ -205,6 +224,26 @@ class EspRomFlasher(
     }
 
     // ---- Protocol primitives ----
+
+    private fun spiAttach() {
+        // ESP32-S3 (and every other non-ESP8266 ROM) wants 8-byte payload:
+        // first 4 bytes = hspi_arg (0 for the default SPI pins), next 4 = 0.
+        val payload = ByteArray(8)
+        sendCommand(CMD_SPI_ATTACH, payload, checksum = 0)
+        readResponse(CMD_SPI_ATTACH, timeoutMs = 3_000)
+    }
+
+    private fun spiSetParams(totalSize: Int) {
+        val payload = ByteArray(24)
+        writeLe32(payload, 0, 0)                     // fl_id (unused)
+        writeLe32(payload, 4, totalSize)             // total size
+        writeLe32(payload, 8, FLASH_BLOCK_SIZE)
+        writeLe32(payload, 12, FLASH_SECTOR_SIZE)
+        writeLe32(payload, 16, FLASH_PAGE_SIZE)
+        writeLe32(payload, 20, FLASH_STATUS_MASK)
+        sendCommand(CMD_SPI_SET_PARAMS, payload, checksum = 0)
+        readResponse(CMD_SPI_SET_PARAMS, timeoutMs = 3_000)
+    }
 
     private fun flashBegin(sizeBytes: Int, blocks: Int, offset: Int) {
         // 16 bytes, 4x LE32: erase_size, num_blocks, block_size, offset.
