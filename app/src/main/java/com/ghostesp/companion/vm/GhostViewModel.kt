@@ -1099,6 +1099,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                                 EspRomFlasher.Phase.Syncing -> FlashState.Syncing
                                 EspRomFlasher.Phase.Erasing -> FlashState.Erasing
                                 EspRomFlasher.Phase.Writing -> FlashState.Writing(0, bytes.size.toLong())
+                                EspRomFlasher.Phase.Verifying -> FlashState.Verifying
                                 EspRomFlasher.Phase.Finishing -> FlashState.Finishing
                                 EspRomFlasher.Phase.Done -> FlashState.Finishing
                             }

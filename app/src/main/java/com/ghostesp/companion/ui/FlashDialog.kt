@@ -91,6 +91,7 @@ private fun FlashBody(state: FlashState) {
             is FlashState.Resetting -> Status("Resetting board into ROM download mode...", null)
             is FlashState.Syncing -> Status("Handshaking with bootloader...", null)
             is FlashState.Erasing -> Status("Erasing flash region...", null)
+            is FlashState.Verifying -> Status("Verifying flash contents (MD5)...", null)
             is FlashState.Writing -> {
                 Status("Writing: ${state.percent}%  (${state.written / 1024} / ${state.total / 1024} KB)", state.percent)
             }
@@ -99,11 +100,11 @@ private fun FlashBody(state: FlashState) {
                 val kb = state.wroteBytes / 1024
                 val sec = state.tookMs / 1000
                 Column {
-                    Text("Done.", style = MaterialTheme.typography.titleMedium)
+                    Text("Done. Verified.", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Wrote $kb KB in ${sec}s. The board rebooted into the new firmware.\n\n" +
-                            "If the terminal stays silent after a few seconds, unplug and replug the USB cable -- Android will reconnect on its own.",
+                        "Wrote $kb KB in ${sec}s and the MD5 matched -- the bytes on the chip are the ones you picked.\n\n" +
+                            "The board rebooted into the new firmware. If the terminal stays silent after a few seconds, unplug and replug the USB cable to let Android pick up the new endpoint.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

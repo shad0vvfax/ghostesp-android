@@ -27,7 +27,7 @@ class EspRomFlasher(
     private val port: UsbSerialPort,
     private val dtrRts: (dtr: Boolean, rts: Boolean) -> Unit,
 ) {
-    enum class Phase { Resetting, Syncing, Erasing, Writing, Finishing, Done }
+    enum class Phase { Resetting, Syncing, Erasing, Writing, Verifying, Finishing, Done }
 
     companion object {
         // SLIP markers.
@@ -44,6 +44,7 @@ class EspRomFlasher(
         private const val CMD_FLASH_DATA: Byte = 0x03
         private const val CMD_FLASH_END: Byte = 0x04
         private const val CMD_SYNC: Byte = 0x08
+        private const val CMD_SPI_FLASH_MD5: Byte = 0x13
 
         // ROM loader block size (stubless). 1024 is the conservative, universally
         // supported value for FLASH_DATA.
@@ -160,9 +161,50 @@ class EspRomFlasher(
             onProgress(written, total)
         }
 
+        onPhase(Phase.Verifying)
+        val actualMd5 = flashMd5(offset, image.size)
+        val expectedMd5 = md5HexOf(image)
+        if (!actualMd5.equals(expectedMd5, ignoreCase = true)) {
+            throw IllegalStateException(
+                "Flash verify FAILED: expected MD5 $expectedMd5, flash has $actualMd5. " +
+                    "The bytes on the chip do not match what was uploaded."
+            )
+        }
+
         onPhase(Phase.Finishing)
         flashEnd(stayInLoader = false)
         onPhase(Phase.Done)
+    }
+
+    /**
+     * Ask the ROM to compute an MD5 over [size] bytes of flash starting at
+     * [addr]. Returns the hex digest. The ROM replies with the digest either
+     * as 32 ASCII hex characters (common) or 16 raw bytes (rare). Both cases
+     * are normalised to lowercase hex.
+     */
+    fun flashMd5(addr: Int, size: Int, timeoutMs: Int = 30_000): String {
+        val payload = ByteArray(16)
+        writeLe32(payload, 0, addr)
+        writeLe32(payload, 4, size)
+        // bytes 8..15 stay 0 (reserved)
+        sendCommand(CMD_SPI_FLASH_MD5, payload, checksum = 0)
+        val packet = readResponse(CMD_SPI_FLASH_MD5, timeoutMs)
+        // packet layout: [dir, cmd, size_lo, size_hi, val0..val3, data..., status, err].
+        // 8-byte header + digest + 2-byte status.
+        val digest = packet.copyOfRange(8, packet.size - 2)
+        return when (digest.size) {
+            32 -> String(digest, Charsets.US_ASCII).lowercase()
+            16 -> digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            else -> throw IllegalStateException(
+                "Unexpected MD5 reply length ${digest.size} (want 16 or 32)"
+            )
+        }
+    }
+
+    private fun md5HexOf(data: ByteArray): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        val d = md.digest(data)
+        return d.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     // ---- Protocol primitives ----
