@@ -1,6 +1,7 @@
 package com.ghostesp.companion.ui
 
 import android.Manifest
+import android.os.Build
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -80,13 +81,40 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
-        val granted = result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+        val gpsNeeded = gpsSource == GhostViewModel.GpsSource.Phone
+        val gpsOk = !gpsNeeded ||
+            result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
+        // BLE perms are either both granted (API 31+) or N/A (<=30, install-time).
+        val bleOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            wdMode != GhostViewModel.WdMode.Dual ||
+            (result[Manifest.permission.BLUETOOTH_SCAN] == true &&
+                result[Manifest.permission.BLUETOOTH_CONNECT] == true)
+        if (gpsOk && bleOk) {
             vm.startWardriving()
-        } else {
+        } else if (!gpsOk) {
             Toast.makeText(context, "Location denied; cannot use phone GPS", Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(context, "Bluetooth denied; Dual mode needs phone BT", Toast.LENGTH_LONG).show()
         }
+    }
+
+    fun buildPermissionRequest(): Array<String> {
+        val perms = mutableListOf<String>()
+        if (gpsSource == GhostViewModel.GpsSource.Phone && !vm.phoneGpsPermissionGranted()) {
+            perms += Manifest.permission.ACCESS_FINE_LOCATION
+            perms += Manifest.permission.ACCESS_COARSE_LOCATION
+        }
+        if (wdMode == GhostViewModel.WdMode.Dual && !vm.phoneBlePermissionGranted()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                perms += Manifest.permission.BLUETOOTH_SCAN
+                perms += Manifest.permission.BLUETOOTH_CONNECT
+            } else {
+                // Pre-31: BLE scan needs FINE_LOCATION.
+                perms += Manifest.permission.ACCESS_FINE_LOCATION
+            }
+        }
+        return perms.toTypedArray()
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -107,16 +135,9 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
             if (!active) {
                 Button(
                     onClick = {
-                        if (gpsSource == GhostViewModel.GpsSource.Phone && !vm.phoneGpsPermissionGranted()) {
-                            permissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                )
-                            )
-                        } else {
-                            vm.startWardriving()
-                        }
+                        val perms = buildPermissionRequest()
+                        if (perms.isNotEmpty()) permissionLauncher.launch(perms)
+                        else vm.startWardriving()
                     },
                     modifier = Modifier.weight(1f),
                 ) {
@@ -210,7 +231,7 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
                 label = { Text("Dual") },
             )
             Text(
-                "Dual needs PSRAM",
+                "Dual = board Wi-Fi + phone BT",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

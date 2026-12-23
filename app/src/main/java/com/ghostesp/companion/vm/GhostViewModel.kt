@@ -15,6 +15,7 @@ import com.ghostesp.companion.data.TrackingTarget
 import com.ghostesp.companion.data.RawWdObservation
 import com.ghostesp.companion.data.WardriveObservation
 import com.ghostesp.companion.data.WifiAp
+import com.ghostesp.companion.ble.PhoneBleScanner
 import com.ghostesp.companion.gps.PhoneGpsSource
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
@@ -185,17 +186,27 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val wdMode: StateFlow<WdMode> = _wdMode.asStateFlow()
     fun setWdMode(mode: WdMode) {
         if (_wdMode.value == mode) return
+        val prev = _wdMode.value
         _wdMode.value = mode
         if (_wardrivingActive.value) {
+            if (prev == WdMode.Dual && mode != WdMode.Dual) stopPhoneBle()
             send("wdstream stop")
             send("wdstream start ${wdModeFlags(mode)} -i 1000")
+            if (mode == WdMode.Dual && prev != WdMode.Dual) startPhoneBle()
         }
     }
 
+    /**
+     * wdstream flags for the BOARD. In Dual mode we only ask the board
+     * for Wi-Fi -- phone BLE scanner handles the BLE half, because the
+     * ESP32-S3's single 2.4 GHz radio can't reliably coexist Wi-Fi scan
+     * + BLE scan simultaneously. WiFi-only and BLE-only modes still
+     * drive everything on the board (single-radio, no coex concern).
+     */
     private fun wdModeFlags(mode: WdMode): String = when (mode) {
         WdMode.WiFi -> "-wifi"
         WdMode.Ble -> "-ble"
-        WdMode.Dual -> "-wifi -ble"
+        WdMode.Dual -> "-wifi"
     }
 
     private val _wdError = MutableStateFlow<String?>(null)
@@ -213,6 +224,11 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private val phoneGps = PhoneGpsSource(app.applicationContext)
     fun phoneGpsPermissionGranted(): Boolean = phoneGps.hasPermission()
+
+    private val phoneBle = PhoneBleScanner(app.applicationContext)
+    fun phoneBlePermissionGranted(): Boolean = phoneBle.hasScanPermission()
+    fun phoneBleSupported(): Boolean = phoneBle.isSupported()
+    fun phoneBleEnabled(): Boolean = phoneBle.isEnabled()
 
     // Portal state ─────────────────────────────────────────────────────────
     private val portalStaging: MutableSet<String> = linkedSetOf()
@@ -561,16 +577,52 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         if (_wardrivingActive.value) return
         _wardrivingActive.value = true
         _wdError.value = null
-        // Dual mode needs PSRAM. User picks mode via setWdMode(); the
-        // firmware returns WD:ERROR psram_required when it can't do dual.
         send("wdstream start ${wdModeFlags(_wdMode.value)} -i $intervalMs")
         startGps()
+        if (_wdMode.value == WdMode.Dual) startPhoneBle()
     }
 
     fun stopWardriving() {
         _wardrivingActive.value = false
         stopGps()
+        stopPhoneBle()
         send("wdstream stop")
+    }
+
+    private fun startPhoneBle() {
+        val started = phoneBle.start { raw ->
+            val fx = _gpsFix.value ?: return@start
+            val obs = WardriveObservation(
+                tMs = raw.tMs,
+                kind = raw.kind,
+                id = raw.mac,
+                name = raw.name,
+                rssi = raw.rssi,
+                channel = null,
+                security = null,
+                lat = fx.lat,
+                lon = fx.lon,
+            )
+            _observations.update { prev ->
+                val m = prev.toMutableMap()
+                m[obs.id] = obs
+                m
+            }
+        }
+        if (!started) {
+            // Keep the board half running; just surface why BLE won't fill.
+            val reason = when {
+                !phoneBle.isSupported() -> "phone has no BLE radio"
+                !phoneBle.isEnabled() -> "Bluetooth is off on the phone"
+                !phoneBle.hasScanPermission() -> "missing Bluetooth permission"
+                else -> "unknown"
+            }
+            _wdError.value = "Phone BLE unavailable: $reason"
+        }
+    }
+
+    private fun stopPhoneBle() {
+        phoneBle.stop()
     }
 
     private fun startGps() {
@@ -1224,6 +1276,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         super.onCleared()
         phoneGps.stop()
+        phoneBle.stop()
         serial.shutdown()
     }
 }
