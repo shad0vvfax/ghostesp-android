@@ -99,12 +99,22 @@ private fun FlashBody(state: FlashState) {
             is FlashState.Done -> {
                 val kb = state.wroteBytes / 1024
                 val sec = state.tookMs / 1000
+                val head = if (state.verified) "Done. Verified." else "Done."
+                val body = buildString {
+                    append("Wrote $kb KB in ${sec}s. ")
+                    if (state.verified) {
+                        append("MD5 matched -- the bytes on the chip are the ones you picked.")
+                    } else {
+                        append(state.verifyNote ?: "Verify step didn't run.")
+                        append(" (The ROM confirmed each FLASH_DATA block separately, so the write itself is still trustworthy.)")
+                    }
+                    append("\n\nThe board rebooted into the new firmware. If the terminal stays silent after a few seconds, unplug and replug the USB cable to let Android pick up the new endpoint.")
+                }
                 Column {
-                    Text("Done. Verified.", style = MaterialTheme.typography.titleMedium)
+                    Text(head, style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Wrote $kb KB in ${sec}s and the MD5 matched -- the bytes on the chip are the ones you picked.\n\n" +
-                            "The board rebooted into the new firmware. If the terminal stays silent after a few seconds, unplug and replug the USB cable to let Android pick up the new endpoint.",
+                        body,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

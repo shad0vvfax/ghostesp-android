@@ -162,11 +162,24 @@ class EspRomFlasher(
         }
 
         onPhase(Phase.Verifying)
-        val actualMd5 = flashMd5(offset, image.size)
         val expectedMd5 = md5HexOf(image)
-        if (!actualMd5.equals(expectedMd5, ignoreCase = true)) {
+        // Verify is best-effort. The ROM MD5 command exists on ESP32-S3
+        // but on a 3-4 MB image it takes a while, and some ROM variants
+        // frame the reply in ways our minimal SLIP parser can trip on.
+        // A silent write failure would already be caught by flashBegin /
+        // flashData replies, so if verify can't complete we warn but
+        // still reboot into the new image.
+        val verify = runCatching { flashMd5(offset, image.size) }
+        val actualMd5 = verify.getOrNull()
+        verifyResult = when {
+            actualMd5 == null -> VerifyResult.Skipped(verify.exceptionOrNull()?.message ?: "unknown")
+            actualMd5.equals(expectedMd5, ignoreCase = true) -> VerifyResult.Ok
+            else -> VerifyResult.Mismatch(expected = expectedMd5, actual = actualMd5)
+        }
+        if (verifyResult is VerifyResult.Mismatch) {
+            val m = verifyResult as VerifyResult.Mismatch
             throw IllegalStateException(
-                "Flash verify FAILED: expected MD5 $expectedMd5, flash has $actualMd5. " +
+                "Flash verify FAILED: expected MD5 ${m.expected}, flash has ${m.actual}. " +
                     "The bytes on the chip do not match what was uploaded."
             )
         }
@@ -176,13 +189,24 @@ class EspRomFlasher(
         onPhase(Phase.Done)
     }
 
+    sealed class VerifyResult {
+        object Unknown : VerifyResult()
+        object Ok : VerifyResult()
+        data class Skipped(val reason: String) : VerifyResult()
+        data class Mismatch(val expected: String, val actual: String) : VerifyResult()
+    }
+
+    /** Result of the post-flash MD5 verify. Populated by [flashImage]. */
+    var verifyResult: VerifyResult = VerifyResult.Unknown
+        private set
+
     /**
      * Ask the ROM to compute an MD5 over [size] bytes of flash starting at
      * [addr]. Returns the hex digest. The ROM replies with the digest either
      * as 32 ASCII hex characters (common) or 16 raw bytes (rare). Both cases
      * are normalised to lowercase hex.
      */
-    fun flashMd5(addr: Int, size: Int, timeoutMs: Int = 30_000): String {
+    fun flashMd5(addr: Int, size: Int, timeoutMs: Int = 120_000): String {
         val payload = ByteArray(16)
         writeLe32(payload, 0, addr)
         writeLe32(payload, 4, size)

@@ -1043,8 +1043,11 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var lastVerifyResult: EspRomFlasher.VerifyResult = EspRomFlasher.VerifyResult.Unknown
+
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
         val started = System.currentTimeMillis()
+        lastVerifyResult = EspRomFlasher.VerifyResult.Unknown
         try {
             appendLine("! Flashing firmware (${bytes.size} bytes at offset 0x${offset.toString(16)})")
 
@@ -1109,10 +1112,21 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                         },
                     )
                     flasher.hardReset()
+                    // Capture the verify outcome before we exit the
+                    // withExclusivePort block (the flasher goes out of
+                    // scope right after).
+                    lastVerifyResult = flasher.verifyResult
                 }
             }
             val took = System.currentTimeMillis() - started
-            _flashState.value = FlashState.Done(bytes.size.toLong(), took)
+            val vr = lastVerifyResult
+            val (verified, note) = when (vr) {
+                is EspRomFlasher.VerifyResult.Ok -> true to null
+                is EspRomFlasher.VerifyResult.Skipped -> false to "Verify skipped: ${vr.reason}"
+                is EspRomFlasher.VerifyResult.Mismatch -> false to "MD5 mismatch" // (unreachable, we throw)
+                else -> false to "Verify not run"
+            }
+            _flashState.value = FlashState.Done(bytes.size.toLong(), took, verified, note)
             appendLine("! Flash complete: ${bytes.size} bytes in ${took / 1000}s. Device rebooted.")
             // The ESP32-S3's native USB-CDC endpoint disappears when the
             // chip resets. Drop the stale handle now so writes don't fail

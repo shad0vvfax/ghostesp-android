@@ -11,6 +11,11 @@ sealed class FlashState {
     }
     object Verifying : FlashState()
     object Finishing : FlashState()
-    data class Done(val wroteBytes: Long, val tookMs: Long) : FlashState()
+    data class Done(
+        val wroteBytes: Long,
+        val tookMs: Long,
+        val verified: Boolean,
+        val verifyNote: String? = null,
+    ) : FlashState()
     data class Error(val message: String) : FlashState()
 }
