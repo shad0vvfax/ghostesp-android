@@ -1104,45 +1104,78 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.getOrNull().orEmpty()
 
-        resolver.openInputStream(uri).use { input ->
+        val bytes = resolver.openInputStream(uri).use { input ->
             requireNotNull(input) { "Could not open $name" }
-            val isZip = name.endsWith(".zip", ignoreCase = true)
-            return if (isZip) extractMergedBin(input) else input.readBytes()
+            val looksZip = name.endsWith(".zip", ignoreCase = true) ||
+                name.endsWith(".ZIP") ||
+                peekIsZip(input)
+            if (looksZip) extractMergedBin(input) else input.readBytes()
+        }
+        validateEspImage(bytes, name)
+        return bytes
+    }
+
+    private fun peekIsZip(input: java.io.InputStream): Boolean {
+        // mark/reset is not guaranteed; the caller only uses this on the
+        // first read, so a BufferedInputStream wrapping is overkill. We
+        // can't peek on a ContentResolver stream safely, so fall back to
+        // false here -- the .zip name check handles the common case, and
+        // validateEspImage() catches a misnamed zip downstream.
+        return false
+    }
+
+    /**
+     * Reject anything that doesn't look like an ESP32 flash image before we
+     * send it to the ROM. The first byte of a bootloader or app image is
+     * always 0xE9 (ESP_IMAGE_HEADER_MAGIC); without this a user who picks
+     * a PDF or a text file would see the flash "succeed" (ROM blindly
+     * writes bytes) and the board would then boot the pre-flash firmware,
+     * which looks exactly like a no-op flash and wastes a debugging cycle.
+     */
+    private fun validateEspImage(bytes: ByteArray, name: String) {
+        if (bytes.size < 64 * 1024) {
+            throw IllegalArgumentException(
+                "File \"$name\" is only ${bytes.size} bytes -- too small to be a GhostESP image."
+            )
+        }
+        val magic = bytes[0].toInt() and 0xFF
+        if (magic != 0xE9) {
+            val head = bytes.take(4).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+            throw IllegalArgumentException(
+                "File \"$name\" does not look like an ESP32 image (first bytes: $head). " +
+                    "Pick the merged.bin or the LonelyBinary_S3_Gold.zip from the CI artifact."
+            )
         }
     }
 
     private fun extractMergedBin(input: java.io.InputStream): ByteArray {
+        // Only merged.bin is safe to flash at offset 0 -- it bundles
+        // bootloader (0x0), partition table (0x8000) and the app at its
+        // real offset. Falling back to firmware.bin or any other .bin and
+        // writing it at 0 would overwrite the bootloader with the app and
+        // brick the board. If merged.bin isn't present, bail with a clear
+        // message instead.
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
-            // Prefer merged.bin. Fall back to a .bin that looks like the full
-            // image (largest .bin in the zip).
-            var mergedBytes: ByteArray? = null
-            var fallbackBytes: ByteArray? = null
-            var fallbackName: String? = null
+            val seen = mutableListOf<String>()
             while (entry != null) {
                 val entryName = entry.name.substringAfterLast('/').lowercase()
-                if (!entry.isDirectory && entryName.endsWith(".bin")) {
+                if (!entry.isDirectory) seen.add(entryName)
+                if (!entry.isDirectory && entryName == "merged.bin") {
                     val buffer = ByteArrayOutputStream()
                     val chunk = ByteArray(8192)
                     while (true) {
                         val n = zip.read(chunk); if (n < 0) break
                         buffer.write(chunk, 0, n)
                     }
-                    val bytes = buffer.toByteArray()
-                    if (entryName == "merged.bin") {
-                        mergedBytes = bytes
-                        break
-                    } else if (fallbackBytes == null || bytes.size > fallbackBytes!!.size) {
-                        fallbackBytes = bytes
-                        fallbackName = entryName
-                    }
+                    return buffer.toByteArray()
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
-            return mergedBytes
-                ?: fallbackBytes
-                ?: throw IllegalArgumentException("Zip does not contain merged.bin or a flashable .bin")
+            throw IllegalArgumentException(
+                "Zip has no merged.bin (saw: ${seen.joinToString()}). Use the full LonelyBinary_S3_Gold artifact zip."
+            )
         }
     }
 

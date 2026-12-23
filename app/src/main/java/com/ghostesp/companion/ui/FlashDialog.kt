@@ -52,13 +52,12 @@ fun FlashDialog(vm: GhostViewModel, onDismiss: () -> Unit) {
             when (state) {
                 is FlashState.Idle, is FlashState.Done, is FlashState.Error -> {
                     Button(onClick = {
-                        // Accept .bin and .zip. Some providers report MIME
-                        // as */* for unknown types, so include wildcard too.
+                        // Accept .bin and .zip only. */* let the user pick a
+                        // PDF; the loader would happily try to flash it.
                         picker.launch(arrayOf(
                             "application/octet-stream",
                             "application/zip",
                             "application/x-zip-compressed",
-                            "*/*",
                         ))
                     }) { Text("Pick file") }
                 }
