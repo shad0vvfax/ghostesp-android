@@ -126,6 +126,13 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
 
     fun connect() {
+        // Called from the Activity's USB_DEVICE_ATTACHED intent handler
+        // (manifest filter, cold-start / foreground launcher dialog) AND
+        // from our runtime BroadcastReceiver on the same action. Without
+        // this short-circuit, a single physical plug-in fires both paths
+        // and the user sees the permission / launcher dialog twice.
+        if (_state.value != ConnectionState.Disconnected &&
+            _state.value != ConnectionState.Error) return
         val drivers = listDevices()
         val driver = drivers.firstOrNull() ?: run {
             emitError("No USB-serial device found. Plug in your GhostESP board.")
@@ -135,6 +142,8 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
     }
 
     fun connect(driver: UsbSerialDriver) {
+        if (_state.value != ConnectionState.Disconnected &&
+            _state.value != ConnectionState.Error) return
         pendingDriver = driver
         val device = driver.device
         _device.value = DeviceInfo(
