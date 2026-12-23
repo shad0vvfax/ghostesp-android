@@ -91,7 +91,6 @@ private fun FlashBody(state: FlashState) {
             is FlashState.Resetting -> Status("Resetting board into ROM download mode...", null)
             is FlashState.Syncing -> Status("Handshaking with bootloader...", null)
             is FlashState.Erasing -> Status("Erasing flash region...", null)
-            is FlashState.Verifying -> Status("Verifying flash contents (MD5)...", null)
             is FlashState.Writing -> {
                 Status("Writing: ${state.percent}%  (${state.written / 1024} / ${state.total / 1024} KB)", state.percent)
             }
@@ -99,22 +98,12 @@ private fun FlashBody(state: FlashState) {
             is FlashState.Done -> {
                 val kb = state.wroteBytes / 1024
                 val sec = state.tookMs / 1000
-                val head = if (state.verified) "Done. Verified." else "Done."
-                val body = buildString {
-                    append("Wrote $kb KB in ${sec}s. ")
-                    if (state.verified) {
-                        append("MD5 matched -- the bytes on the chip are the ones you picked.")
-                    } else {
-                        append(state.verifyNote ?: "Verify step didn't run.")
-                        append(" (The ROM confirmed each FLASH_DATA block separately, so the write itself is still trustworthy.)")
-                    }
-                    append("\n\nThe board rebooted into the new firmware. If the terminal stays silent after a few seconds, unplug and replug the USB cable to let Android pick up the new endpoint.")
-                }
                 Column {
-                    Text(head, style = MaterialTheme.typography.titleMedium)
+                    Text("Done.", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        body,
+                        "Wrote $kb KB in ${sec}s.\nmd5 ${state.md5}\n\n" +
+                            "The board rebooted into the new firmware. If the terminal stays silent after a few seconds, unplug and replug the USB cable.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

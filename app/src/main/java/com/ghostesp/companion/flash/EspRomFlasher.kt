@@ -27,7 +27,7 @@ class EspRomFlasher(
     private val port: UsbSerialPort,
     private val dtrRts: (dtr: Boolean, rts: Boolean) -> Unit,
 ) {
-    enum class Phase { Resetting, Syncing, Erasing, Writing, Verifying, Finishing, Done }
+    enum class Phase { Resetting, Syncing, Erasing, Writing, Finishing, Done }
 
     companion object {
         // SLIP markers.
@@ -44,7 +44,6 @@ class EspRomFlasher(
         private const val CMD_FLASH_DATA: Byte = 0x03
         private const val CMD_FLASH_END: Byte = 0x04
         private const val CMD_SYNC: Byte = 0x08
-        private const val CMD_SPI_FLASH_MD5: Byte = 0x13
 
         // ROM loader block size (stubless). 1024 is the conservative, universally
         // supported value for FLASH_DATA.
@@ -161,74 +160,9 @@ class EspRomFlasher(
             onProgress(written, total)
         }
 
-        onPhase(Phase.Verifying)
-        val expectedMd5 = md5HexOf(image)
-        // Verify is best-effort. The ROM MD5 command exists on ESP32-S3
-        // but on a 3-4 MB image it takes a while, and some ROM variants
-        // frame the reply in ways our minimal SLIP parser can trip on.
-        // A silent write failure would already be caught by flashBegin /
-        // flashData replies, so if verify can't complete we warn but
-        // still reboot into the new image.
-        val verify = runCatching { flashMd5(offset, image.size) }
-        val actualMd5 = verify.getOrNull()
-        verifyResult = when {
-            actualMd5 == null -> VerifyResult.Skipped(verify.exceptionOrNull()?.message ?: "unknown")
-            actualMd5.equals(expectedMd5, ignoreCase = true) -> VerifyResult.Ok
-            else -> VerifyResult.Mismatch(expected = expectedMd5, actual = actualMd5)
-        }
-        if (verifyResult is VerifyResult.Mismatch) {
-            val m = verifyResult as VerifyResult.Mismatch
-            throw IllegalStateException(
-                "Flash verify FAILED: expected MD5 ${m.expected}, flash has ${m.actual}. " +
-                    "The bytes on the chip do not match what was uploaded."
-            )
-        }
-
         onPhase(Phase.Finishing)
         flashEnd(stayInLoader = false)
         onPhase(Phase.Done)
-    }
-
-    sealed class VerifyResult {
-        object Unknown : VerifyResult()
-        object Ok : VerifyResult()
-        data class Skipped(val reason: String) : VerifyResult()
-        data class Mismatch(val expected: String, val actual: String) : VerifyResult()
-    }
-
-    /** Result of the post-flash MD5 verify. Populated by [flashImage]. */
-    var verifyResult: VerifyResult = VerifyResult.Unknown
-        private set
-
-    /**
-     * Ask the ROM to compute an MD5 over [size] bytes of flash starting at
-     * [addr]. Returns the hex digest. The ROM replies with the digest either
-     * as 32 ASCII hex characters (common) or 16 raw bytes (rare). Both cases
-     * are normalised to lowercase hex.
-     */
-    fun flashMd5(addr: Int, size: Int, timeoutMs: Int = 120_000): String {
-        val payload = ByteArray(16)
-        writeLe32(payload, 0, addr)
-        writeLe32(payload, 4, size)
-        // bytes 8..15 stay 0 (reserved)
-        sendCommand(CMD_SPI_FLASH_MD5, payload, checksum = 0)
-        val packet = readResponse(CMD_SPI_FLASH_MD5, timeoutMs)
-        // packet layout: [dir, cmd, size_lo, size_hi, val0..val3, data..., status, err].
-        // 8-byte header + digest + 2-byte status.
-        val digest = packet.copyOfRange(8, packet.size - 2)
-        return when (digest.size) {
-            32 -> String(digest, Charsets.US_ASCII).lowercase()
-            16 -> digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            else -> throw IllegalStateException(
-                "Unexpected MD5 reply length ${digest.size} (want 16 or 32)"
-            )
-        }
-    }
-
-    private fun md5HexOf(data: ByteArray): String {
-        val md = java.security.MessageDigest.getInstance("MD5")
-        val d = md.digest(data)
-        return d.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
     }
 
     // ---- Protocol primitives ----

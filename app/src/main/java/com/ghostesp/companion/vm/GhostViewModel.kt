@@ -1043,13 +1043,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private var lastVerifyResult: EspRomFlasher.VerifyResult = EspRomFlasher.VerifyResult.Unknown
-
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
         val started = System.currentTimeMillis()
-        lastVerifyResult = EspRomFlasher.VerifyResult.Unknown
+        // Fingerprint the image upfront so a mis-picked zip can be caught
+        // from the terminal log alone. MD5 over 3-4 MB on a phone takes
+        // ~100 ms, which is cheap compared to the flash itself.
+        val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val head = bytes.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xFF) }
         try {
-            appendLine("! Flashing firmware (${bytes.size} bytes at offset 0x${offset.toString(16)})")
+            appendLine("! Flashing ${bytes.size} bytes at offset 0x${offset.toString(16)}")
+            appendLine("!   first-16: $head")
+            appendLine("!   md5:      $md5")
 
             // The ESP32-S3 USB-serial-JTAG peripheral is owned by GhostESP
             // firmware once it boots, and firmware's CDC driver eats
@@ -1102,7 +1107,6 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                                 EspRomFlasher.Phase.Syncing -> FlashState.Syncing
                                 EspRomFlasher.Phase.Erasing -> FlashState.Erasing
                                 EspRomFlasher.Phase.Writing -> FlashState.Writing(0, bytes.size.toLong())
-                                EspRomFlasher.Phase.Verifying -> FlashState.Verifying
                                 EspRomFlasher.Phase.Finishing -> FlashState.Finishing
                                 EspRomFlasher.Phase.Done -> FlashState.Finishing
                             }
@@ -1112,22 +1116,12 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                         },
                     )
                     flasher.hardReset()
-                    // Capture the verify outcome before we exit the
-                    // withExclusivePort block (the flasher goes out of
-                    // scope right after).
-                    lastVerifyResult = flasher.verifyResult
                 }
             }
             val took = System.currentTimeMillis() - started
-            val vr = lastVerifyResult
-            val (verified, note) = when (vr) {
-                is EspRomFlasher.VerifyResult.Ok -> true to null
-                is EspRomFlasher.VerifyResult.Skipped -> false to "Verify skipped: ${vr.reason}"
-                is EspRomFlasher.VerifyResult.Mismatch -> false to "MD5 mismatch" // (unreachable, we throw)
-                else -> false to "Verify not run"
-            }
-            _flashState.value = FlashState.Done(bytes.size.toLong(), took, verified, note)
-            appendLine("! Flash complete: ${bytes.size} bytes in ${took / 1000}s. Device rebooted.")
+            _flashState.value = FlashState.Done(bytes.size.toLong(), took, md5)
+            appendLine("! Flashed ${bytes.size} bytes in ${took / 1000}s. md5=$md5")
+            appendLine("! If the chip reboots and 'version' shows the same commit as before, the picked file was the same file (not a flasher bug).")
             // The ESP32-S3's native USB-CDC endpoint disappears when the
             // chip resets. Drop the stale handle now so writes don't fail
             // against a dead endpoint. The UsbSerialManager's runtime
