@@ -58,55 +58,19 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
 
     private fun registerAttachReceiver() {
         if (attachReceiver != null) return
-        val filter = IntentFilter().apply {
-            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
-        }
+        // ATTACHED is handled by MainActivity's manifest intent filter --
+        // that path is launched with the implicit permission grant Android
+        // gives to the Activity it dispatches the attach to, so it opens
+        // without a permission dialog. A duplicate runtime receiver here
+        // would fire on the SAME broadcast and show a second system prompt
+        // (the activity launcher has the grant, the runtime receiver does
+        // not), so we only listen for DETACHED to proactively drop a stale
+        // port.
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                when (intent.action) {
-                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
-                        // Device (re)appeared. If we're not already connected
-                        // and auto-reconnect is on, try to open it. Static
-                        // manifest filters on this action only dispatch to
-                        // the Activity launcher dialog -- a runtime receiver
-                        // is the only way we see this event without the user
-                        // tapping OK on a system prompt each time.
-                        if (!wantAutoReconnect) return
-                        if (_state.value == ConnectionState.Connected ||
-                            _state.value == ConnectionState.Opening ||
-                            _state.value == ConnectionState.RequestingPermission) return
-                        // Prefer the UsbDevice carried in the broadcast: it's
-                        // the exact instance Android granted implicit
-                        // permission to, so connect(device) avoids the
-                        // "Allow GhostESP to access..." dialog.
-                        val extraDevice: UsbDevice? =
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-                            }
-                        scope.launch {
-                            // Give the USB stack a moment to settle the
-                            // descriptor before we probe.
-                            kotlinx.coroutines.delay(200)
-                            runCatching {
-                                if (extraDevice != null) connect(extraDevice)
-                                else connect()
-                            }
-                        }
-                    }
-                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
-                        // Our device went away (physical unplug, or chip USB
-                        // peripheral re-enumerated on reset). Drop the stale
-                        // port so writes stop erroring with "get_status
-                        // request failed" against a dead endpoint.
-                        if (_state.value == ConnectionState.Connected) {
-                            disconnect()
-                        }
-                    }
-                }
+                if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+                if (_state.value == ConnectionState.Connected) disconnect()
             }
         }
         attachReceiver = receiver
@@ -118,6 +82,7 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         }
     }
 
+    @Suppress("unused")
     fun setAutoReconnectEnabled(enabled: Boolean) {
         wantAutoReconnect = enabled
     }
