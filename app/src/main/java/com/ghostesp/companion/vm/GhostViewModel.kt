@@ -238,6 +238,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun connect() = serial.connect()
+    fun connect(device: android.hardware.usb.UsbDevice) = serial.connect(device)
     fun disconnect() = serial.disconnect()
 
     fun setBaud(value: Int) {

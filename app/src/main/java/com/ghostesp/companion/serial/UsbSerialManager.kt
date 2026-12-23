@@ -76,11 +76,25 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
                         if (_state.value == ConnectionState.Connected ||
                             _state.value == ConnectionState.Opening ||
                             _state.value == ConnectionState.RequestingPermission) return
+                        // Prefer the UsbDevice carried in the broadcast: it's
+                        // the exact instance Android granted implicit
+                        // permission to, so connect(device) avoids the
+                        // "Allow GhostESP to access..." dialog.
+                        val extraDevice: UsbDevice? =
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+                            }
                         scope.launch {
                             // Give the USB stack a moment to settle the
                             // descriptor before we probe.
                             kotlinx.coroutines.delay(200)
-                            runCatching { connect() }
+                            runCatching {
+                                if (extraDevice != null) connect(extraDevice)
+                                else connect()
+                            }
                         }
                     }
                     UsbManager.ACTION_USB_DEVICE_DETACHED -> {
@@ -151,6 +165,30 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         synchronized(connectLock) {
             if (_state.value != ConnectionState.Disconnected &&
                 _state.value != ConnectionState.Error) return
+            _state.value = ConnectionState.Opening
+            beginConnect(driver)
+        }
+    }
+
+    /**
+     * Open the exact [UsbDevice] instance from a USB_DEVICE_ATTACHED
+     * intent. Android grants our app implicit permission for that specific
+     * device instance, so this path avoids the "Allow GhostESP to access..."
+     * permission dialog that firing listDevices() + connect() would hit for
+     * a freshly-enumerated instance.
+     */
+    fun connect(device: UsbDevice) {
+        synchronized(connectLock) {
+            if (_state.value != ConnectionState.Disconnected &&
+                _state.value != ConnectionState.Error) return
+            val driver = UsbSerialProber.getDefaultProber().probeDevice(device)
+                ?: run {
+                    // Not a known serial-class device; fall back to the
+                    // generic lookup so we at least report a useful error.
+                    _state.value = ConnectionState.Disconnected
+                    connect()
+                    return
+                }
             _state.value = ConnectionState.Opening
             beginConnect(driver)
         }
