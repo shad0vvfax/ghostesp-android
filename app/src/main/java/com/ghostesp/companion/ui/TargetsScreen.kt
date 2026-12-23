@@ -175,7 +175,11 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
         }
 
         AttackBar(
-            enabled = selected.isNotEmpty(),
+            // Keep the attack chips visually available so "Select all" /
+            // "Clear" on the AP list only affects the AP rows, not the
+            // chip row below. If the user taps an attack with nothing
+            // selected, show a toast rather than a greyed-out chip.
+            hasSelection = selected.isNotEmpty(),
             onAttack = vm::runAttack,
             onStopDeauth = vm::stopDeauth,
         )
@@ -316,7 +320,16 @@ private fun StationRow(station: WifiStation, selected: Boolean, onPick: () -> Un
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AttackBar(enabled: Boolean, onAttack: (WifiAttack) -> Unit, onStopDeauth: () -> Unit) {
+private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onStopDeauth: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun ensureSelection(then: () -> Unit) {
+        if (hasSelection) then()
+        else android.widget.Toast.makeText(
+            context,
+            "Select at least one AP first.",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
+    }
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
@@ -333,9 +346,8 @@ private fun AttackBar(enabled: Boolean, onAttack: (WifiAttack) -> Unit, onStopDe
             WifiAttack.entries.forEach { atk ->
                 FilterChip(
                     selected = false,
-                    onClick = { onAttack(atk) },
+                    onClick = { ensureSelection { onAttack(atk) } },
                     label = { Text(atk.label) },
-                    enabled = enabled,
                 )
             }
             FilterChip(

@@ -1087,16 +1087,46 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             // rc=-1 until the user unplugs and replugs.
             appendLine("! Reconnecting serial after reboot...")
             runCatching { serial.disconnect() }
-            // USB re-enumeration on the Android side usually settles within
-            // ~1.5 s. A single reconnect attempt after that window is enough
-            // in the common case; the user can hit Connect again if the
-            // device took longer.
-            delay(1800)
-            runCatching { serial.connect() }
+            // USB re-enumeration on the Android side can take 2-5 s after
+            // the chip resets into the new firmware. One connect attempt
+            // after a fixed delay misses the window on slower devices, so
+            // poll listDevices() and reconnect as soon as the device
+            // reappears. Give up after ~8 s; the user can hit Connect
+            // manually if their host took even longer.
+            delay(1500)
+            val reconnected = awaitDeviceAndConnect(maxWaitMs = 8000)
+            if (!reconnected) {
+                appendLine("! Serial did not come back on its own. Unplug/replug and tap Connect.")
+            }
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
         }
+    }
+
+    /**
+     * Poll for a USB-serial device every ~500 ms and open it as soon as the
+     * host re-enumerates. Returns true when a device was found AND the
+     * serial manager transitioned out of Disconnected; false on timeout.
+     */
+    private suspend fun awaitDeviceAndConnect(maxWaitMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val devices = runCatching { serial.listDevices() }.getOrDefault(emptyList())
+            if (devices.isNotEmpty()) {
+                serial.connect(devices.first())
+                // Give the open path a moment; if it enters Connected, we're done.
+                repeat(10) {
+                    if (state.value == ConnectionState.Connected) return true
+                    delay(150)
+                }
+                // Permission prompt or still opening: treat as a success so we
+                // don't keep opening new connect() attempts behind the user.
+                if (state.value != ConnectionState.Disconnected) return true
+            }
+            delay(500)
+        }
+        return false
     }
 
     private fun loadFlashImage(uri: Uri): ByteArray {
