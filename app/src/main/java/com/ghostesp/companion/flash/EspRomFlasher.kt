@@ -209,12 +209,21 @@ class EspRomFlasher(
         writeLe32(payload, 0, addr)
         writeLe32(payload, 4, size)
         sendCommand(CMD_SPI_FLASH_MD5, payload, checksum = 0)
-        val packet = readResponse(CMD_SPI_FLASH_MD5, timeoutMs)
-        val digest = packet.copyOfRange(8, packet.size - 2)
-        return when (digest.size) {
-            32 -> String(digest, Charsets.US_ASCII).lowercase()
-            16 -> digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            else -> throw IllegalStateException("MD5 reply len ${digest.size}")
+        val packet = readResponse(CMD_SPI_FLASH_MD5, timeoutMs, respDataLen = 32)
+        // ROM response payload layout: [8-byte header][32 ASCII hex digest]
+        // [2 status][2 reserved]. Stub form: [header][16 raw][2 status].
+        // Don't guess by total length -- take the first N bytes of payload.
+        val body = packet.copyOfRange(8, packet.size)
+        fun isAsciiHex(b: Byte): Boolean {
+            val c = b.toInt() and 0xFF
+            return (c in 0x30..0x39) || (c in 0x61..0x66) || (c in 0x41..0x46)
+        }
+        return when {
+            body.size >= 32 && (0 until 32).all { isAsciiHex(body[it]) } ->
+                String(body, 0, 32, Charsets.US_ASCII).lowercase()
+            body.size >= 16 ->
+                body.copyOfRange(0, 16).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            else -> throw IllegalStateException("MD5 reply too short (${body.size}B)")
         }
     }
 
@@ -246,14 +255,19 @@ class EspRomFlasher(
     }
 
     private fun flashBegin(sizeBytes: Int, blocks: Int, offset: Int) {
-        // 16 bytes, 4x LE32: erase_size, num_blocks, block_size, offset.
-        val payload = ByteArray(16)
+        // ESP32-S3 ROM (and every non-ESP32/ESP8266 chip) wants the
+        // EXTENDED 20-byte form: the 4x LE32 header + a 5th LE32 for
+        // `encrypted_write` (0 here). Sending only 16 bytes made the
+        // S3 ROM ack each FLASH_DATA block but silently drop the
+        // writes -- matches esptool/loader.py:1188 behavior.
+        val payload = ByteArray(20)
         writeLe32(payload, 0, sizeBytes)
         writeLe32(payload, 4, blocks)
         writeLe32(payload, 8, FLASH_WRITE_SIZE)
         writeLe32(payload, 12, offset)
+        writeLe32(payload, 16, 0) // encrypted_write = 0
         sendCommand(CMD_FLASH_BEGIN, payload, checksum = 0)
-        readResponse(CMD_FLASH_BEGIN)
+        readResponse(CMD_FLASH_BEGIN, timeoutMs = 30_000) // ROM erases up front
     }
 
     private fun flashData(block: ByteArray, seq: Int) {
@@ -292,7 +306,11 @@ class EspRomFlasher(
         port.write(framed, WRITE_TIMEOUT_MS)
     }
 
-    private fun readResponse(expectedCmd: Byte, timeoutMs: Int = READ_TIMEOUT_MS): ByteArray {
+    private fun readResponse(
+        expectedCmd: Byte,
+        timeoutMs: Int = READ_TIMEOUT_MS,
+        respDataLen: Int = 0,
+    ): ByteArray {
         // Skip stray SYNC echoes and any malformed frames; wait up to
         // [timeoutMs] in total for the real reply.
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -311,8 +329,20 @@ class EspRomFlasher(
                         "got 0x${(gotCmd.toInt() and 0xFF).toString(16)}"
                 )
             }
-            val status = packet[packet.size - 2].toInt() and 0xFF
-            val err = packet[packet.size - 1].toInt() and 0xFF
+            // Response body layout on ESP32-S3 ROM:
+            //   [8-byte header][respDataLen bytes][2 status][2 reserved]
+            // Status is AFTER respDataLen, not at the end of the packet
+            // (the trailing 2 reserved bytes come after). For commands
+            // with no response data respDataLen = 0 and status is at
+            // packet[8..9].
+            val statusOffset = 8 + respDataLen
+            if (packet.size < statusOffset + 2) {
+                throw IllegalStateException(
+                    "Short reply (${packet.size}B, need ${statusOffset + 2})"
+                )
+            }
+            val status = packet[statusOffset].toInt() and 0xFF
+            val err = packet[statusOffset + 1].toInt() and 0xFF
             if (status != 0) {
                 throw IllegalStateException("Bootloader returned error $err (status $status)")
             }
