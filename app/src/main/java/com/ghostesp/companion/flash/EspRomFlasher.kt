@@ -130,6 +130,48 @@ class EspRomFlasher(
         drainInput(150)
     }
 
+    /**
+     * USB-serial-JTAG-specific reset sequence for the ESP32-S3 (and
+     * C3/C6/H2) native USB port. Mirrors esptool's `UsbJtagSerialReset`
+     * from esptool/reset.py: a different pattern than the classic UART
+     * bridge dance, which the S3's ROM USB-serial-JTAG interrupt
+     * handler recognizes and turns into
+     *     RTC_CNTL_FORCE_DOWNLOAD_BOOT = 1
+     *     esp_restart()
+     * -- the exact same thing the `reboot_dl` command does, but
+     * triggered by DTR/RTS line-state changes instead of a text
+     * command. Works for ANY firmware built with ESP-IDF's
+     * CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG console (GhostESP, stock
+     * ESP-IDF apps, Arduino with native USB CDC), because the ROM
+     * handler stays live even after firmware boots.
+     *
+     * Order matters: the comment in esptool/reset.py says
+     *   "dtr/rts calls are inverted to go through RTS&DTR CDC control"
+     * so don't collapse pairs of setDTR/setRTS into a single
+     * [dtrRts] call -- we want the two state changes delivered as
+     * separate USB SET_CONTROL_LINE_STATE transactions, same as
+     * esptool-js and the web flasher at ghostesp.net do.
+     */
+    fun resetToBootloaderUsbJtag() {
+        // Helpers so the sequence reads like esptool/reset.py line-for-line.
+        // Each call issues its own SET_CONTROL_LINE_STATE via the current
+        // DTR/RTS state of the port.
+        var curDtr = false
+        var curRts = false
+        fun setDtr(v: Boolean) { curDtr = v; dtrRts(curDtr, curRts) }
+        fun setRts(v: Boolean) { curRts = v; dtrRts(curDtr, curRts) }
+
+        setRts(false); setDtr(false)         // idle
+        Thread.sleep(100)
+        setDtr(true);  setRts(false)         // set IO0
+        Thread.sleep(100)
+        setRts(true);  setDtr(false)         // reset
+        setRts(true)                         // extra RTS (per esptool)
+        Thread.sleep(100)
+        setDtr(false); setRts(false)         // back to idle
+        drainInput(150)
+    }
+
     /** Toggle reset only; brings chip back into user app. */
     fun hardReset() {
         dtrRts(true, false)

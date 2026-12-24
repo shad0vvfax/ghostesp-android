@@ -1098,21 +1098,25 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Reset the chip into ROM download mode, SYNC, and detect the chip
-     * family. Tries three strategies in order:
+     * family. Tries four strategies in order:
      *
      * 1. SYNC right away. The chip is already in ROM (prior reboot_dl,
      *    manual BOOT+RESET, freshly erased chip).
-     * 2. DTR/RTS reset dance. Works on the Lonely Binary S3 Gold's
+     * 2. Classic DTR/RTS reset. Works on the Lonely Binary S3 Gold's
      *    UART bridge port (CH343/CP210x) and any other board with an
-     *    auto-reset circuit. No-ops on the native USB-serial-JTAG port
-     *    because the S3's USB CDC stack eats line-control changes.
-     * 3. `reboot_dl` text command. Works only when GhostESP firmware is
-     *    running; it flips RTC_CNTL_FORCE_DOWNLOAD_BOOT and calls
-     *    esp_restart(). Garbage into any other firmware's shell, but
-     *    harmless since we'll have already given up on it.
+     *    auto-reset circuit routing DTR -> GPIO0, RTS -> EN.
+     * 3. USB-serial-JTAG DTR/RTS sequence. Different pattern that the
+     *    S3's ROM USB-serial-JTAG handler watches for and turns into
+     *    an automatic reboot into download mode. Works on the native
+     *    USB port for ANY firmware built with ESP-IDF's
+     *    CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG console (GhostESP, stock
+     *    ESP-IDF, Arduino with native USB CDC). This is what the web
+     *    flasher at ghostesp.net uses.
+     * 4. `reboot_dl` text command. GhostESP-specific last-ditch
+     *    fallback; only reached if the chip is running firmware that
+     *    replaced the USB-serial-JTAG console with something custom.
      *
-     * If all three fail, the chip is running third-party firmware on the
-     * native USB port -- user must hold BOOT+RESET by hand.
+     * If all four fail, user holds BOOT+RESET by hand.
      */
     private fun syncIntoRomAndDetect(port: UsbSerialPort, flasher: EspRomFlasher) {
         _flashState.value = FlashState.Syncing
@@ -1120,27 +1124,33 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("! Chip already in ROM download mode")
         } else {
             _flashState.value = FlashState.Resetting
-            appendLine("! Trying DTR/RTS reset (works on UART bridge port)")
+            appendLine("! Trying classic DTR/RTS reset (UART bridge port)")
             runCatching { flasher.resetToBootloader() }
             _flashState.value = FlashState.Syncing
             if (runCatching { flasher.sync(tries = 5) }.isSuccess) {
-                appendLine("! Entered ROM via DTR/RTS")
+                appendLine("! Entered ROM via classic DTR/RTS")
             } else {
                 _flashState.value = FlashState.Resetting
-                appendLine("! DTR/RTS didn't take; trying reboot_dl (GhostESP only)")
-                port.write("reboot_dl\n".toByteArray(), 500)
-                Thread.sleep(1800)
+                appendLine("! Trying USB-serial-JTAG reset (native USB port)")
+                runCatching { flasher.resetToBootloaderUsbJtag() }
                 _flashState.value = FlashState.Syncing
-                try {
-                    flasher.sync(tries = 10)
-                    appendLine("! Entered ROM via reboot_dl")
-                } catch (t: Throwable) {
-                    throw IllegalStateException(
-                        "Couldn't talk to ROM bootloader on either port. " +
-                            "If this is the native USB port and the chip isn't running GhostESP " +
-                            "(no reboot_dl), try the UART bridge port instead, or hold the BOOT " +
-                            "button, tap RESET, release BOOT, then flash again. (${t.message})"
-                    )
+                if (runCatching { flasher.sync(tries = 5) }.isSuccess) {
+                    appendLine("! Entered ROM via USB-serial-JTAG DTR/RTS")
+                } else {
+                    _flashState.value = FlashState.Resetting
+                    appendLine("! Trying reboot_dl (GhostESP fallback)")
+                    port.write("reboot_dl\n".toByteArray(), 500)
+                    Thread.sleep(1800)
+                    _flashState.value = FlashState.Syncing
+                    try {
+                        flasher.sync(tries = 10)
+                        appendLine("! Entered ROM via reboot_dl")
+                    } catch (t: Throwable) {
+                        throw IllegalStateException(
+                            "Couldn't talk to ROM bootloader. Hold the BOOT button, tap " +
+                                "RESET, release BOOT, then flash again. (${t.message})"
+                        )
+                    }
                 }
             }
         }
