@@ -1345,15 +1345,17 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
      * before we declare Connected to the UI.
      */
     private suspend fun reconnectAfterFlash() {
-        runCatching { serial.disconnect() }
+        if (tryReconnectOnce(bootDelayMs = 2000, attempt = 1)) return
+        appendLine("! First reconnect was stale; retrying once with a fresh handle")
+        if (tryReconnectOnce(bootDelayMs = 500, attempt = 2)) return
+        appendLine("! Still stale after retry. Unplug and replug, then tap Connect.")
+    }
 
-        // Give the chip time to boot and firmware to bring USB-CDC back up.
-        delay(1500)
+    private suspend fun tryReconnectOnce(bootDelayMs: Long, attempt: Int): Boolean {
+        runCatching { serial.disconnect() }
+        delay(bootDelayMs)
 
         val usb = getApplication<Application>().getSystemService(Context.USB_SERVICE) as UsbManager
-        // Poll for ~6s for a device with an Espressif-ish VID. Native USB
-        // is 0x303A; the UART bridges (CH343 = 0x1A86, CP210x = 0x10C4,
-        // FTDI = 0x0403, Prolific = 0x067B) match the manifest filter.
         val knownVids = setOf(0x303A, 0x1A86, 0x10C4, 0x0403, 0x067B)
         var device: android.hardware.usb.UsbDevice? = null
         repeat(60) {
@@ -1363,42 +1365,59 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
         val freshDevice = device
         if (freshDevice == null) {
-            appendLine("! Chip didn't re-enumerate within 6s. Unplug and replug, then tap Connect.")
-            return
+            appendLine("! Attempt $attempt: chip didn't re-enumerate within 6s")
+            return false
         }
 
-        appendLine("! Chip re-enumerated (VID 0x${freshDevice.vendorId.toString(16)}); reconnecting")
+        appendLine("! Attempt $attempt: chip at VID 0x${freshDevice.vendorId.toString(16)}; opening")
         serial.connect(freshDevice)
 
-        // Wait for Connected (or give up after 3s).
         val connected = withTimeoutOrNull(3000) {
             serial.state.first { it == ConnectionState.Connected }
             true
         } == true
         if (!connected) {
-            appendLine("! Reconnect didn't reach Connected; tap Connect once to retry.")
-            return
+            appendLine("! Attempt $attempt: state never reached Connected")
+            return false
         }
 
-        // Liveness probe. Collect incoming for 1.5s while we poke the shell
-        // with a newline. If firmware's USB-CDC pipe is live we get at
-        // least a prompt/echo byte back; if we got nothing the handle is
-        // the zombie case and the user needs to replug.
-        val sawBytes = withTimeoutOrNull(1500) {
+        // Round-trip probe. _incoming has replay=16 so bytes emitted
+        // during the connect transition still reach a collector we
+        // register here. Two signals compete: any inbound byte (banner,
+        // prompt, echo) means the IN endpoint is alive; a Write failed
+        // error from send() means the OUT endpoint is a zombie and no
+        // amount of waiting will fix it on this handle.
+        val probeOk: Boolean? = withTimeoutOrNull(2000) {
             kotlinx.coroutines.coroutineScope {
-                val collector = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                val saw = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     serial.incoming.first { it.isNotEmpty() }
+                    true
                 }
-                delay(150)
-                serial.send("\n")
-                collector.await()
+                val errored = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    serial.errors.first { it.contains("Write failed", ignoreCase = true) }
+                    false
+                }
+                delay(200)
+                serial.send("")  // empty line -> \r\n hitting the shell
+                kotlinx.coroutines.selects.select<Boolean> {
+                    saw.onAwait { it }
+                    errored.onAwait { it }
+                }
+            }
+        }
+        return when (probeOk) {
+            true -> {
+                appendLine("! Attempt $attempt: reconnected and shell is live")
                 true
             }
-        } == true
-        if (sawBytes) {
-            appendLine("! Reconnected and shell is live.")
-        } else {
-            appendLine("! Reconnected but no bytes from the shell -- stale USB handle. Unplug and replug, then tap Connect.")
+            false -> {
+                appendLine("! Attempt $attempt: write failed -- OUT endpoint is stale")
+                false
+            }
+            null -> {
+                appendLine("! Attempt $attempt: no response within 2s")
+                false
+            }
         }
     }
 

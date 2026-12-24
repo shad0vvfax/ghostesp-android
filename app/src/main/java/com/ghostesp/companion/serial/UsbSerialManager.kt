@@ -96,7 +96,12 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
     private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val errors: SharedFlow<String> = _errors.asSharedFlow()
 
-    private val _incoming = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    // replay = 16 so a late subscriber (e.g. the post-flash liveness probe
+    // kicked off right after the chip re-enumerates) can still see the
+    // boot banner bytes the firmware printed before the collector attached.
+    // Also makes the terminal view restore recent context when the user
+    // switches tabs back to Shell.
+    private val _incoming = MutableSharedFlow<String>(replay = 16, extraBufferCapacity = 64)
     val incoming: SharedFlow<String> = _incoming.asSharedFlow()
 
     var baudRate: Int = 115200
