@@ -199,6 +199,10 @@ fun PortalScreen(vm: GhostViewModel, padding: PaddingValues) {
                 Text("Stop")
             }
         }
+
+        // Karma lure — rogue-AP beacon spam that auto-hands to a captive
+        // portal once a nearby device auto-joins a spoofed SSID.
+        KarmaLureCard(vm)
     }
 }
 

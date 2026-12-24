@@ -201,6 +201,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val wifiDetMap = linkedMapOf<String, com.ghostesp.companion.data.WifiDetection>()
     private val _wifiDetections = MutableStateFlow<List<com.ghostesp.companion.data.WifiDetection>>(emptyList())
     val wifiDetections: StateFlow<List<com.ghostesp.companion.data.WifiDetection>> = _wifiDetections.asStateFlow()
+
+    // ── Karma lure (karma start / stop + probe-request seeding) ────────────
+    private val _karmaActive = MutableStateFlow(false)
+    val karmaActive: StateFlow<Boolean> = _karmaActive.asStateFlow()
+    private val _karmaListening = MutableStateFlow(false)
+    val karmaListening: StateFlow<Boolean> = _karmaListening.asStateFlow()
+    private val karmaSsidSet = linkedSetOf<String>()
+    private val _karmaProbedSsids = MutableStateFlow<List<String>>(emptyList())
+    val karmaProbedSsids: StateFlow<List<String>> = _karmaProbedSsids.asStateFlow()
+    private val _karmaStatus = MutableStateFlow<String?>(null)
+    val karmaStatus: StateFlow<String?> = _karmaStatus.asStateFlow()
+    private var karmaProbeJob: Job? = null
     // Line-by-line pineap block accumulator (block spans 4 lines).
     private var pineapBlock: PineapBlock? = null
     private data class PineapBlock(var mac: String? = null, var ch: Int? = null, var rssi: Int? = null, var ssids: String? = null)
@@ -394,6 +406,70 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         wifiDetMap.clear()
         _wifiDetections.value = emptyList()
         pineapBlock = null
+    }
+
+    // ── Karma lure ────────────────────────────────────────────────────────
+    fun startKarma(ssids: List<String>) {
+        val clean = ssids.map { it.trim() }
+            .filter { it.isNotEmpty() && it.length in 1..32 }
+            .distinct()
+            .take(32)
+        if (clean.isEmpty()) { appendLine("! Karma needs at least one SSID (1-32 chars each)"); return }
+        _karmaStatus.value = "Starting karma with ${clean.size} SSID(s)…"
+        _karmaActive.value = true
+        // Firmware splits argv on whitespace; an SSID with a space would be
+        // split into two "SSIDs". Strip spaces defensively.
+        val safe = clean.map { it.replace(Regex("\\s+"), "_") }
+        send("karma start " + safe.joinToString(" "))
+    }
+
+    fun stopKarma() {
+        send("karma stop")
+        _karmaActive.value = false
+        _karmaStatus.value = null
+    }
+
+    /** Listen for probe requests for [durationMs] and collect unique SSIDs. */
+    fun startKarmaProbeSniff(durationMs: Long = 15_000L) {
+        if (_karmaListening.value || _karmaActive.value) return
+        karmaProbeJob?.cancel()
+        karmaSsidSet.clear()
+        _karmaProbedSsids.value = emptyList()
+        _karmaListening.value = true
+        send("listenprobes")
+        karmaProbeJob = viewModelScope.launch {
+            delay(durationMs)
+            // listenprobes stops via monitor-mode stop; the generic stopscan
+            // handler tears down the promiscuous callback.
+            send("stopscan")
+            _karmaListening.value = false
+        }
+    }
+
+    fun cancelKarmaProbeSniff() {
+        if (!_karmaListening.value) return
+        karmaProbeJob?.cancel()
+        send("stopscan")
+        _karmaListening.value = false
+    }
+
+    private fun feedKarmaProbe(line: String) {
+        val m = Regex("Probe Req:\\s+\\S+\\s+->\\s+\\S+\\s+for\\s+(.+?)\\s*$").find(line.trim()) ?: return
+        val ssid = m.groupValues[1].trim()
+        if (ssid.isEmpty() || ssid == "Broadcast") return
+        if (karmaSsidSet.add(ssid)) _karmaProbedSsids.value = karmaSsidSet.toList()
+    }
+
+    private fun feedKarmaStatus(line: String) {
+        val t = line.trim()
+        when {
+            t.startsWith("Karma using single SSID:") ->
+                _karmaStatus.value = "Spoofing: ${t.substringAfter(":").trim()}"
+            t.startsWith("Karma rotating to SSID:") ->
+                _karmaStatus.value = "Rotating → ${t.substringAfter(":").trim()}"
+            t.startsWith("Karma: start failed") || t.startsWith("Karma: set_mode failed") ||
+                t.startsWith("Karma: set_config failed") -> _karmaStatus.value = t
+        }
     }
 
     /**
@@ -974,6 +1050,12 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         // unconditionally so the Detectors tab fills in real time.
         if (_flockActive.value || _pineapActive.value) {
             for (line in newLines) feedWifiDetector(line)
+        }
+        if (_karmaListening.value) {
+            for (line in newLines) feedKarmaProbe(line)
+        }
+        if (_karmaActive.value) {
+            for (line in newLines) feedKarmaStatus(line)
         }
     }
 
