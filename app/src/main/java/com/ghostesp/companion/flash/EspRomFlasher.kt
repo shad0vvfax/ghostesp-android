@@ -293,7 +293,7 @@ class EspRomFlasher(
      * because classic ESP32 wants a 16-byte FLASH_BEGIN payload and
      * newer chips want a 20-byte extended form. Guesses safely when it
      * sees an unknown magic (treats as extended; worst case the chip is
-     * an unknown ESP32-S*/C* and 20 bytes is still correct).
+     * an unknown ESP32-Sx or Cx and 20 bytes is still correct).
      */
     fun detectChip(): ChipType {
         val magic = readReg(CHIP_DETECT_MAGIC_REG)
