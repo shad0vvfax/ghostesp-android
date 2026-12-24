@@ -19,9 +19,13 @@ import com.ghostesp.companion.ble.PhoneBleScanner
 import com.ghostesp.companion.gps.PhoneGpsSource
 import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
+import android.content.Context
+import android.hardware.usb.UsbManager
 import com.ghostesp.companion.flash.EspRomFlasher
 import com.ghostesp.companion.flash.FlashState
 import com.hoho.android.usbserial.driver.UsbSerialPort
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -1198,16 +1202,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             _flashState.value = FlashState.Done(bytes.size.toLong(), took, md5)
             appendLine("! Flashed ${bytes.size} bytes in ${took / 1000}s. md5=$md5")
             appendLine("! First-4KB verify: $probeResult")
-            appendLine("! If probe said 'ok' but boot still shows the old commit, the flash wrote bytes but the chip booted a different partition. Otherwise, something ate the writes.")
-            // The ESP32-S3's native USB-CDC endpoint disappears when the
-            // chip resets. Drop the stale handle now so writes don't fail
-            // against a dead endpoint. The UsbSerialManager's runtime
-            // BroadcastReceiver will re-open on the next USB_DEVICE_ATTACHED
-            // -- which fires both when Android sees the chip re-enumerate
-            // and when the user physically replugs. On hosts that don't
-            // detect the soft re-enumeration, the user needs to unplug and
-            // replug: the FlashState.Done message tells them so.
-            runCatching { serial.disconnect() }
+            reconnectAfterFlash()
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
@@ -1279,7 +1274,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             _flashState.value = FlashState.Done(totalBytes, took, "${images.size} image(s)")
             appendLine("! Flashed $totalBytes bytes across ${images.size} image(s) in ${took / 1000}s")
             appendLine("! Verify: $probeResult")
-            runCatching { serial.disconnect() }
+            reconnectAfterFlash()
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
@@ -1317,11 +1312,90 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 val took = System.currentTimeMillis() - started
                 _flashState.value = FlashState.Done(0L, took, "erased")
                 appendLine("! Chip erased in ${took / 1000}s. Chip now has no firmware -- flash something to boot.")
-                runCatching { serial.disconnect() }
+                // After erase the chip has no firmware; it'll just sit in
+                // ROM. We still want a clean fresh handle on reconnect, but
+                // there won't be anything to probe for a liveness response.
+                serial.disconnect()
             } catch (t: Throwable) {
                 _flashState.value = FlashState.Error(t.message ?: "Erase failed")
                 appendLine("! Erase failed: ${t.message}")
             }
+        }
+    }
+
+    /**
+     * Post-flash: drop the stale handle, wait for Android's USB subsystem
+     * to re-enumerate the chip, then open a fresh driver.
+     *
+     * Why not just let the user tap Connect: Android's UsbManager caches
+     * UsbDevice objects across re-enumeration. Right after flash, the
+     * cached object's kernel-side endpoint handles can be stale --
+     * openDevice() returns non-null, setParameters returns success,
+     * bulkTransfer returns "bytes written", but nothing reaches the
+     * firmware (and no exception is thrown, so SerialInputOutputManager
+     * doesn't error either). The UI happily reads "Connected" while
+     * commands silently fall on the floor.
+     *
+     * Chrome's Web Serial dodges this by polling the live USB subsystem
+     * directly; we mirror that by (a) force-disconnecting, (b) polling
+     * usbManager.deviceList (not the cached driver list) for a fresh
+     * ESP device, (c) opening the fresh UsbDevice, (d) probing with a
+     * newline and waiting for ANY byte back so we know the pipe works
+     * before we declare Connected to the UI.
+     */
+    private suspend fun reconnectAfterFlash() {
+        runCatching { serial.disconnect() }
+
+        // Give the chip time to boot and firmware to bring USB-CDC back up.
+        delay(1500)
+
+        val usb = getApplication<Application>().getSystemService(Context.USB_SERVICE) as UsbManager
+        // Poll for ~6s for a device with an Espressif-ish VID. Native USB
+        // is 0x303A; the UART bridges (CH343 = 0x1A86, CP210x = 0x10C4,
+        // FTDI = 0x0403, Prolific = 0x067B) match the manifest filter.
+        val knownVids = setOf(0x303A, 0x1A86, 0x10C4, 0x0403, 0x067B)
+        var device: android.hardware.usb.UsbDevice? = null
+        repeat(60) {
+            device = usb.deviceList.values.firstOrNull { it.vendorId in knownVids }
+            if (device != null) return@repeat
+            delay(100)
+        }
+        val freshDevice = device
+        if (freshDevice == null) {
+            appendLine("! Chip didn't re-enumerate within 6s. Unplug and replug, then tap Connect.")
+            return
+        }
+
+        appendLine("! Chip re-enumerated (VID 0x${freshDevice.vendorId.toString(16)}); reconnecting")
+        serial.connect(freshDevice)
+
+        // Wait for Connected (or give up after 3s).
+        val connected = withTimeoutOrNull(3000) {
+            serial.state.first { it == ConnectionState.Connected }
+            true
+        } == true
+        if (!connected) {
+            appendLine("! Reconnect didn't reach Connected; tap Connect once to retry.")
+            return
+        }
+
+        // Liveness probe. Collect incoming for 1.5s while we poke the shell
+        // with a newline. If firmware's USB-CDC pipe is live we get at
+        // least a prompt/echo byte back; if we got nothing the handle is
+        // the zombie case and the user needs to replug.
+        val sawBytes = withTimeoutOrNull(1500) {
+            val collector = kotlinx.coroutines.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                serial.incoming.first { it.isNotEmpty() }
+            }
+            delay(150)
+            serial.send("\n")
+            collector.await()
+            true
+        } == true
+        if (sawBytes) {
+            appendLine("! Reconnected and shell is live.")
+        } else {
+            appendLine("! Reconnected but no bytes from the shell -- stale USB handle. Unplug and replug, then tap Connect.")
         }
     }
 
