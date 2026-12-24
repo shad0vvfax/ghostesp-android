@@ -1345,10 +1345,59 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
      * before we declare Connected to the UI.
      */
     private suspend fun reconnectAfterFlash() {
-        if (tryReconnectOnce(bootDelayMs = 2000, attempt = 1)) return
-        appendLine("! First reconnect was stale; retrying once with a fresh handle")
+        // On the ESP32-S3 native USB-serial-JTAG port AND on UART bridge
+        // ports, the USB device stays logically attached while the ESP
+        // resets behind it (the host never sees a detach/attach cycle;
+        // we've confirmed this by logging deviceName across attempts --
+        // same /dev/bus/usb path before and after flash). So the port
+        // we already hold open from withExclusivePort is still live.
+        // Just wait for firmware to boot behind it and probe.
+        //
+        // If the probe fails (truly dead handle), THEN fall back to a
+        // full disconnect + reopen, which is the right move for the
+        // less-common case where Android actually does drop the device.
+        if (probeLiveness(waitMs = 2500, attempt = "keep-open")) return
+        appendLine("! Open handle isn't responding; trying a full disconnect + reopen")
+        if (tryReconnectOnce(bootDelayMs = 1000, attempt = 1)) return
+        appendLine("! Reconnect was stale; retrying once more")
         if (tryReconnectOnce(bootDelayMs = 500, attempt = 2)) return
         appendLine("! Still stale after retry. Unplug and replug, then tap Connect.")
+    }
+
+    /**
+     * Give firmware [waitMs] to boot, then round-trip probe the current
+     * open port: watch for any inbound byte (banner / echo) racing
+     * against a Write-failed error. Returns true if the pipe is live.
+     */
+    private suspend fun probeLiveness(waitMs: Long, attempt: String): Boolean {
+        delay(waitMs)
+        if (serial.state.value != ConnectionState.Connected) {
+            appendLine("! Probe $attempt: not connected (${serial.state.value})")
+            return false
+        }
+        val probeOk: Boolean? = withTimeoutOrNull(2000) {
+            kotlinx.coroutines.coroutineScope {
+                val saw = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    serial.incoming.first { it.isNotEmpty() }
+                    true
+                }
+                val errored = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    serial.errors.first { it.contains("Write failed", ignoreCase = true) }
+                    false
+                }
+                delay(200)
+                serial.send("")
+                kotlinx.coroutines.selects.select<Boolean> {
+                    saw.onAwait { it }
+                    errored.onAwait { it }
+                }
+            }
+        }
+        return when (probeOk) {
+            true -> { appendLine("! Probe $attempt: shell is live"); true }
+            false -> { appendLine("! Probe $attempt: write failed -- OUT endpoint is stale"); false }
+            null -> { appendLine("! Probe $attempt: no response within 2s"); false }
+        }
     }
 
     private suspend fun tryReconnectOnce(bootDelayMs: Long, attempt: Int): Boolean {
@@ -1369,7 +1418,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
 
-        appendLine("! Attempt $attempt: chip at VID 0x${freshDevice.vendorId.toString(16)} path=${freshDevice.deviceName} id=${freshDevice.deviceId}; opening")
+        appendLine("! Attempt $attempt: opening ${freshDevice.deviceName} (id=${freshDevice.deviceId})")
         serial.connect(freshDevice)
 
         val connected = withTimeoutOrNull(3000) {
@@ -1380,45 +1429,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("! Attempt $attempt: state never reached Connected")
             return false
         }
-
-        // Round-trip probe. _incoming has replay=16 so bytes emitted
-        // during the connect transition still reach a collector we
-        // register here. Two signals compete: any inbound byte (banner,
-        // prompt, echo) means the IN endpoint is alive; a Write failed
-        // error from send() means the OUT endpoint is a zombie and no
-        // amount of waiting will fix it on this handle.
-        val probeOk: Boolean? = withTimeoutOrNull(2000) {
-            kotlinx.coroutines.coroutineScope {
-                val saw = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                    serial.incoming.first { it.isNotEmpty() }
-                    true
-                }
-                val errored = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                    serial.errors.first { it.contains("Write failed", ignoreCase = true) }
-                    false
-                }
-                delay(200)
-                serial.send("")  // empty line -> \r\n hitting the shell
-                kotlinx.coroutines.selects.select<Boolean> {
-                    saw.onAwait { it }
-                    errored.onAwait { it }
-                }
-            }
-        }
-        return when (probeOk) {
-            true -> {
-                appendLine("! Attempt $attempt: reconnected and shell is live")
-                true
-            }
-            false -> {
-                appendLine("! Attempt $attempt: write failed -- OUT endpoint is stale")
-                false
-            }
-            null -> {
-                appendLine("! Attempt $attempt: no response within 2s")
-                false
-            }
-        }
+        return probeLiveness(waitMs = 0, attempt = "reopen-$attempt")
     }
 
     private fun loadFlashImage(uri: Uri): ByteArray {
