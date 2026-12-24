@@ -227,8 +227,17 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         try {
             serialPort.open(connection)
             serialPort.setParameters(baudRate, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-            runCatching { serialPort.setDTR(true) }
-            runCatching { serialPort.setRTS(true) }
+            // Skip DTR/RTS on the ESP32-S3 native USB-serial-JTAG peripheral
+            // (VID 0x303A). On native USB the ROM-level handler watches DTR/RTS
+            // for its download-mode entry sequence; blindly toggling them at
+            // open time can nudge the firmware's USB-serial-JTAG state machine
+            // in weird ways (observed: OUT endpoint stuck, IN still working).
+            // On real UART bridges (CH343/CP210x/FTDI/Prolific) these lines
+            // feed the auto-reset circuit and need setting.
+            if (driver.device.vendorId != 0x303A) {
+                runCatching { serialPort.setDTR(true) }
+                runCatching { serialPort.setRTS(true) }
+            }
         } catch (t: Throwable) {
             emitError("Open failed: ${t.message}")
             runCatching { serialPort.close() }

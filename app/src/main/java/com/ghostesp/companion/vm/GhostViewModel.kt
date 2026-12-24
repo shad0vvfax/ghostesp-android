@@ -1369,7 +1369,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
 
-        appendLine("! Attempt $attempt: chip at VID 0x${freshDevice.vendorId.toString(16)}; opening")
+        appendLine("! Attempt $attempt: chip at VID 0x${freshDevice.vendorId.toString(16)} path=${freshDevice.deviceName} id=${freshDevice.deviceId}; opening")
         serial.connect(freshDevice)
 
         val connected = withTimeoutOrNull(3000) {

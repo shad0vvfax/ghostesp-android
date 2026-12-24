@@ -64,8 +64,18 @@ class EspRomFlasher(
         private const val CMD_READ_REG: Byte = 0x0A
         private const val CMD_SPI_SET_PARAMS: Byte = 0x0B
         private const val CMD_SPI_ATTACH: Byte = 0x0D
+        private const val CMD_WRITE_REG: Byte = 0x09
         private const val CMD_ERASE_FLASH: Byte = 0xD0.toByte()
         private const val CMD_SPI_FLASH_MD5: Byte = 0x13
+
+        // RTC "force download mode" bit (ESP32-S3). Entry via the USB-JTAG
+        // ROM handler or our reboot_dl command sets it, and it SURVIVES
+        // software resets -- so a plain FLASH_END + reboot can leave the
+        // chip stuck in download mode on the next boot. esptool clears
+        // this before every hard_reset (see esp32s3.py:347, workaround
+        // for arduino-esp32#6762). We do the same after FLASH_DATA.
+        private const val RTC_CNTL_OPTION1_REG = 0x6000812C.toInt()
+        private const val RTC_CNTL_FORCE_DOWNLOAD_BOOT_MASK = 0x1
 
         // Register the ROM stamps with a per-family magic word at boot.
         // Reading this via READ_REG is the standard esptool chip-detect
@@ -312,7 +322,32 @@ class EspRomFlasher(
 
     /** Send FLASH_END with reboot=true (chip boots the just-written app). */
     fun finish(stayInLoader: Boolean = false) {
+        // Clear FORCE_DOWNLOAD_BOOT so the chip boots into firmware rather
+        // than back into ROM. Soft-fail: if the register write times out
+        // the FLASH_END still proceeds.
+        if (!stayInLoader) {
+            runCatching { clearForceDownloadBoot() }
+        }
         flashEnd(stayInLoader = stayInLoader)
+    }
+
+    /**
+     * Clear the `RTC_CNTL_FORCE_DOWNLOAD_BOOT` bit via WRITE_REG. Set when
+     * entry to ROM happened through the USB-JTAG handler (DTR/RTS
+     * sequence on native USB) or our `reboot_dl` command. Survives
+     * software resets, so FLASH_END + reboot can boot the chip back
+     * into download mode on the next cycle. esptool does this before
+     * every hard_reset (esp32s3.py:347).
+     */
+    private fun clearForceDownloadBoot() {
+        // WRITE_REG payload: addr, value, mask, delay_us (all LE32).
+        val payload = ByteArray(16)
+        writeLe32(payload, 0, RTC_CNTL_OPTION1_REG)
+        writeLe32(payload, 4, 0)                           // value = 0
+        writeLe32(payload, 8, RTC_CNTL_FORCE_DOWNLOAD_BOOT_MASK)
+        writeLe32(payload, 12, 0)                          // no post-write delay
+        sendCommand(CMD_WRITE_REG, payload, checksum = 0)
+        readResponse(CMD_WRITE_REG, timeoutMs = 2_000)
     }
 
     /**
