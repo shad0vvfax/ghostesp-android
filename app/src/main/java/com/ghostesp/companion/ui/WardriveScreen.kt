@@ -351,32 +351,32 @@ private fun StatusRow(
 @Composable
 private fun ObsRow(o: WardriveObservation) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = kindTag(o.kind),
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.secondary,
-            modifier = Modifier.width(44.dp),
+            modifier = Modifier.width(52.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = o.name ?: "(no name)",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
             )
             Text(
                 text = o.id,
-                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
         }
         Text(
             text = o.rssi?.let { "$it dBm" } ?: "—",
-            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-            modifier = Modifier.width(72.dp),
+            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+            modifier = Modifier.width(80.dp),
         )
     }
 }

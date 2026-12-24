@@ -29,6 +29,23 @@ class EspRomFlasher(
 ) {
     enum class Phase { Resetting, Syncing, Erasing, Writing, Finishing, Done }
 
+    enum class ChipType(val displayName: String, val extendedFlashBegin: Boolean) {
+        Esp32("ESP32",          extendedFlashBegin = false),
+        Esp32S2("ESP32-S2",     extendedFlashBegin = true),
+        Esp32S3("ESP32-S3",     extendedFlashBegin = true),
+        Esp32C3("ESP32-C3",     extendedFlashBegin = true),
+        Esp32C6("ESP32-C6",     extendedFlashBegin = true),
+        Esp8266("ESP8266",      extendedFlashBegin = false),
+        // Fallback for an unknown post-2020 chip. Extended FLASH_BEGIN
+        // works on every non-ESP32/ESP8266 ROM; defaulting to it here
+        // is safer than guessing 16 bytes and silently dropping writes.
+        Unknown("ESP32-like",   extendedFlashBegin = true),
+    }
+
+    /** Last chip detected by [detectChip]; null until detected. */
+    var chip: ChipType? = null
+        private set
+
     companion object {
         // SLIP markers.
         private const val SLIP_END: Byte = 0xC0.toByte()
@@ -44,9 +61,28 @@ class EspRomFlasher(
         private const val CMD_FLASH_DATA: Byte = 0x03
         private const val CMD_FLASH_END: Byte = 0x04
         private const val CMD_SYNC: Byte = 0x08
+        private const val CMD_READ_REG: Byte = 0x0A
         private const val CMD_SPI_SET_PARAMS: Byte = 0x0B
         private const val CMD_SPI_ATTACH: Byte = 0x0D
+        private const val CMD_ERASE_FLASH: Byte = 0xD0.toByte()
         private const val CMD_SPI_FLASH_MD5: Byte = 0x13
+
+        // Register the ROM stamps with a per-family magic word at boot.
+        // Reading this via READ_REG is the standard esptool chip-detect
+        // trick (loader.py:detect_chip). Enough values to distinguish
+        // classic ESP32 (which uses 16-byte FLASH_BEGIN) from the newer
+        // S2/S3/C3/C6 family (which uses the 20-byte extended form).
+        private const val CHIP_DETECT_MAGIC_REG = 0x40001000
+        // Known magics from esptool's ROM descriptors. Not exhaustive --
+        // anything we don't recognize is treated as "extended" since all
+        // post-2020 chips use the 20-byte form; only the original ESP32
+        // and ESP8266 want the 16-byte one.
+        private const val MAGIC_ESP32    = 0x00F01D83
+        private const val MAGIC_ESP8266  = 0xFFF0C101.toInt()
+        private val MAGIC_ESP32_S2 = intArrayOf(0x000007C6)
+        private val MAGIC_ESP32_S3 = intArrayOf(0x9, 0x000007C7, 0xDD2BD6F7.toInt())
+        private val MAGIC_ESP32_C3 = intArrayOf(0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F)
+        private val MAGIC_ESP32_C6 = intArrayOf(0x2CE0806F)
 
         // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
         private const val FLASH_TOTAL_SIZE = 0x1000000 // 16 MB
@@ -146,6 +182,14 @@ class EspRomFlasher(
      * Full-image flash. [image] is written starting at [offset] in flash.
      * [onProgress] receives (writtenBytes, totalBytes) after each block.
      */
+    /** A single image + its flash offset, for [writeImages]. */
+    data class FlashImage(val offset: Int, val data: ByteArray)
+
+    /**
+     * Flash a single image at [offset]. Convenience wrapper around
+     * [prepareForWrites] + [writeImages] + [finish] that preserves the
+     * original single-file API.
+     */
     fun flashImage(
         image: ByteArray,
         offset: Int,
@@ -153,51 +197,132 @@ class EspRomFlasher(
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ) {
         require(image.isNotEmpty()) { "Empty firmware image" }
+        prepareForWrites()
+        writeImages(
+            images = listOf(FlashImage(offset, image)),
+            onPhase = onPhase,
+            onProgress = onProgress,
+        )
+        finish()
+    }
 
-        // ESP32-S3 ROM needs these two before FLASH_BEGIN. Without
-        // SPI_ATTACH the ROM accepts FLASH_DATA and acks every block
-        // but silently discards the writes (the SPI controller is not
-        // hooked up to the ROM download path by default). Without
-        // SPI_SET_PARAMS, SPI_FLASH_MD5 times out because the ROM
-        // doesn't know the flash geometry.
+    /**
+     * Flash N images in one bootloader session: bootloader @ 0x0,
+     * partitions @ 0x8000, app @ 0x10000, etc. Caller must have called
+     * [prepareForWrites] first; call [finish] when done.
+     *
+     * Progress is reported as (bytesWrittenAcrossAllImages, totalBytes).
+     */
+    fun writeImages(
+        images: List<FlashImage>,
+        onPhase: (Phase) -> Unit = {},
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ) {
+        require(images.isNotEmpty()) { "No images to flash" }
+        images.forEachIndexed { i, img ->
+            require(img.data.isNotEmpty()) { "Image #$i at offset 0x${img.offset.toString(16)} is empty" }
+        }
+
+        val total = images.sumOf { it.data.size.toLong() }
+        var writtenAll = 0L
+        val firstMd5Probes = mutableListOf<String>()
+
+        for (img in images) {
+            onPhase(Phase.Erasing)
+            val blockCount = (img.data.size + FLASH_WRITE_SIZE - 1) / FLASH_WRITE_SIZE
+            flashBegin(img.data.size, blockCount, img.offset)
+
+            onPhase(Phase.Writing)
+            for (seq in 0 until blockCount) {
+                val start = seq * FLASH_WRITE_SIZE
+                val end = minOf(start + FLASH_WRITE_SIZE, img.data.size)
+                val block = ByteArray(FLASH_WRITE_SIZE) { 0xFF.toByte() }
+                System.arraycopy(img.data, start, block, 0, end - start)
+                flashData(block, seq)
+                writtenAll += (end - start)
+                onProgress(writtenAll, total)
+            }
+
+            // Per-image 4KB proof-of-write. Soft-fails individually.
+            val probeLen = minOf(4096, img.data.size)
+            val localMd5 = md5HexOf(img.data.copyOfRange(0, probeLen))
+            val chipMd5 = runCatching { flashMd5(img.offset, probeLen, timeoutMs = 10_000) }
+            firstMd5Probes += when {
+                chipMd5.isFailure -> "0x${img.offset.toString(16)}: probe failed (${chipMd5.exceptionOrNull()?.message})"
+                !chipMd5.getOrThrow().equals(localMd5, ignoreCase = true) ->
+                    "0x${img.offset.toString(16)}: MISMATCH (expected $localMd5, chip has ${chipMd5.getOrThrow()})"
+                else -> "0x${img.offset.toString(16)}: ok (${probeLen}B)"
+            }
+        }
+        verifyProbe = firstMd5Probes.joinToString("; ")
+    }
+
+    /**
+     * Run SPI_ATTACH + SPI_SET_PARAMS so the ROM is ready to accept
+     * FLASH_DATA writes. Must be called once before [writeImages].
+     * Without SPI_ATTACH the ROM happily acks every FLASH_DATA block
+     * and silently drops the writes.
+     */
+    fun prepareForWrites(flashSizeBytes: Int = FLASH_TOTAL_SIZE) {
         spiAttach()
-        spiSetParams(FLASH_TOTAL_SIZE)
+        spiSetParams(flashSizeBytes)
+    }
 
+    /** Send FLASH_END with reboot=true (chip boots the just-written app). */
+    fun finish(stayInLoader: Boolean = false) {
+        flashEnd(stayInLoader = stayInLoader)
+    }
+
+    /**
+     * Full chip erase via the ROM's ERASE_FLASH command (0xD0). Takes
+     * tens of seconds on a 16 MB chip. The ROM blocks for the whole
+     * operation, so the timeout is generous.
+     *
+     * Call [prepareForWrites] before this; the SPI controller must be
+     * attached for erase to land.
+     */
+    fun eraseFlash(timeoutMs: Int = 120_000, onPhase: (Phase) -> Unit = {}) {
         onPhase(Phase.Erasing)
-        val blockCount = (image.size + FLASH_WRITE_SIZE - 1) / FLASH_WRITE_SIZE
-        flashBegin(image.size, blockCount, offset)
-
-        onPhase(Phase.Writing)
-        var written = 0L
-        val total = image.size.toLong()
-        for (seq in 0 until blockCount) {
-            val start = seq * FLASH_WRITE_SIZE
-            val end = minOf(start + FLASH_WRITE_SIZE, image.size)
-            val block = ByteArray(FLASH_WRITE_SIZE) { 0xFF.toByte() }
-            System.arraycopy(image, start, block, 0, end - start)
-            flashData(block, seq)
-            written += (end - start)
-            onProgress(written, total)
-        }
-
-        // Tiny proof-of-write: ask the ROM to hash just the first 4 KB
-        // of what we claim we wrote. This is nearly instant and tells us
-        // definitively whether the FLASH_DATA blocks actually landed in
-        // SPI flash (vs. being acked by something else that isn't the
-        // ROM). Soft-fail: if the ROM parse hiccups, log but don't abort.
-        val probeLen = minOf(4096, image.size)
-        val localMd5 = md5HexOf(image.copyOfRange(0, probeLen))
-        val chipMd5 = runCatching { flashMd5(offset, probeLen, timeoutMs = 10_000) }
-        verifyProbe = when {
-            chipMd5.isFailure -> "probe failed: ${chipMd5.exceptionOrNull()?.message}"
-            !chipMd5.getOrThrow().equals(localMd5, ignoreCase = true) ->
-                "MISMATCH (expected $localMd5, chip has ${chipMd5.getOrThrow()})"
-            else -> "ok (first ${probeLen}B match)"
-        }
-
-        onPhase(Phase.Finishing)
-        flashEnd(stayInLoader = false)
+        sendCommand(CMD_ERASE_FLASH, ByteArray(0), checksum = 0)
+        readResponse(CMD_ERASE_FLASH, timeoutMs = timeoutMs)
         onPhase(Phase.Done)
+    }
+
+    /**
+     * Identify the chip family by reading its ROM magic register. Needed
+     * because classic ESP32 wants a 16-byte FLASH_BEGIN payload and
+     * newer chips want a 20-byte extended form. Guesses safely when it
+     * sees an unknown magic (treats as extended; worst case the chip is
+     * an unknown ESP32-S*/C* and 20 bytes is still correct).
+     */
+    fun detectChip(): ChipType {
+        val magic = readReg(CHIP_DETECT_MAGIC_REG)
+        val detected = when (magic) {
+            MAGIC_ESP32 -> ChipType.Esp32
+            MAGIC_ESP8266 -> ChipType.Esp8266
+            in MAGIC_ESP32_S2.toList() -> ChipType.Esp32S2
+            in MAGIC_ESP32_S3.toList() -> ChipType.Esp32S3
+            in MAGIC_ESP32_C3.toList() -> ChipType.Esp32C3
+            in MAGIC_ESP32_C6.toList() -> ChipType.Esp32C6
+            else -> ChipType.Unknown
+        }
+        chip = detected
+        return detected
+    }
+
+    private fun readReg(address: Int, timeoutMs: Int = 2_000): Int {
+        val payload = ByteArray(4)
+        writeLe32(payload, 0, address)
+        sendCommand(CMD_READ_REG, payload, checksum = 0)
+        // READ_REG stores the value in the response's `value` field
+        // (header bytes 4..7), with payload empty. readResponse already
+        // decodes that; grab it from the packet.
+        val packet = readResponse(CMD_READ_REG, timeoutMs, respDataLen = 0)
+        // packet layout: [dir 1][cmd 1][size 2][value 4][...body...]
+        return (packet[4].toInt() and 0xFF) or
+               ((packet[5].toInt() and 0xFF) shl 8) or
+               ((packet[6].toInt() and 0xFF) shl 16) or
+               ((packet[7].toInt() and 0xFF) shl 24)
     }
 
     /** Result of the tiny first-4KB verify probe, set by flashImage. */
@@ -255,17 +380,20 @@ class EspRomFlasher(
     }
 
     private fun flashBegin(sizeBytes: Int, blocks: Int, offset: Int) {
-        // ESP32-S3 ROM (and every non-ESP32/ESP8266 chip) wants the
-        // EXTENDED 20-byte form: the 4x LE32 header + a 5th LE32 for
-        // `encrypted_write` (0 here). Sending only 16 bytes made the
-        // S3 ROM ack each FLASH_DATA block but silently drop the
-        // writes -- matches esptool/loader.py:1188 behavior.
-        val payload = ByteArray(20)
+        // Classic ESP32 and ESP8266 want the SHORT 16-byte form (4x LE32).
+        // S2/S3/C3/C6/H2 and anything newer want the EXTENDED 20-byte
+        // form with a 5th LE32 for `encrypted_write` (0 here). Picking
+        // the wrong one silently drops writes (matches esptool
+        // loader.py:1188 behavior). If we haven't detected the chip,
+        // default to extended -- it's correct for every post-2020 part
+        // and the only chips it breaks on are explicitly detected.
+        val extended = (chip?.extendedFlashBegin ?: true)
+        val payload = ByteArray(if (extended) 20 else 16)
         writeLe32(payload, 0, sizeBytes)
         writeLe32(payload, 4, blocks)
         writeLe32(payload, 8, FLASH_WRITE_SIZE)
         writeLe32(payload, 12, offset)
-        writeLe32(payload, 16, 0) // encrypted_write = 0
+        if (extended) writeLe32(payload, 16, 0) // encrypted_write = 0
         sendCommand(CMD_FLASH_BEGIN, payload, checksum = 0)
         readResponse(CMD_FLASH_BEGIN, timeoutMs = 30_000) // ROM erases up front
     }

@@ -21,6 +21,7 @@ import com.ghostesp.companion.data.WifiAttack
 import com.ghostesp.companion.data.WifiStation
 import com.ghostesp.companion.flash.EspRomFlasher
 import com.ghostesp.companion.flash.FlashState
+import com.hoho.android.usbserial.driver.UsbSerialPort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -1095,6 +1096,46 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Reset the chip into ROM download mode (via `reboot_dl` if firmware
+     * is running, otherwise a no-op because we're already in ROM), SYNC,
+     * and detect the chip family. Call inside a [UsbSerialManager.withExclusivePort]
+     * block, passing the active port and flasher.
+     *
+     * The ESP32-S3 USB-serial-JTAG peripheral is owned by GhostESP
+     * firmware once it boots, and firmware's CDC driver eats DTR/RTS
+     * line-control changes -- so our flasher's DTR/RTS "reset to
+     * bootloader" dance does nothing. Hence the `reboot_dl` text
+     * command, which flips RTC_CNTL_FORCE_DOWNLOAD_BOOT and calls
+     * esp_restart(). On third-party firmware without `reboot_dl`, the
+     * user has to hold BOOT+RESET manually -- the error message says so.
+     */
+    private fun syncIntoRomAndDetect(port: UsbSerialPort, flasher: EspRomFlasher) {
+        _flashState.value = FlashState.Syncing
+        val alreadyInRom = runCatching { flasher.sync(tries = 3) }.isSuccess
+        if (!alreadyInRom) {
+            _flashState.value = FlashState.Resetting
+            appendLine("! Chip is running firmware; asking it to reboot into download mode")
+            val cmd = "reboot_dl\n".toByteArray()
+            port.write(cmd, 500)
+            Thread.sleep(1800)
+            _flashState.value = FlashState.Syncing
+            try {
+                flasher.sync(tries = 10)
+            } catch (t: Throwable) {
+                throw IllegalStateException(
+                    "Couldn't talk to ROM bootloader. If the chip isn't running " +
+                        "GhostESP firmware (no reboot_dl command), hold the BOOT button, " +
+                        "tap RESET, release BOOT, then try again. (${t.message})"
+                )
+            }
+        } else {
+            appendLine("! Chip already in ROM download mode")
+        }
+        val detected = runCatching { flasher.detectChip() }.getOrNull()
+        appendLine("! Chip: ${detected?.displayName ?: "detect failed, assuming ESP32-S3-like"}")
+    }
+
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
         val started = System.currentTimeMillis()
         val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes)
@@ -1106,48 +1147,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("!   first-16: $head")
             appendLine("!   md5:      $md5")
 
-            // The ESP32-S3 USB-serial-JTAG peripheral is owned by GhostESP
-            // firmware once it boots, and firmware's CDC driver eats
-            // DTR/RTS line-control changes -- so our flasher's DTR/RTS
-            // "reset to bootloader" dance does nothing, and our SYNC frames
-            // would hit the firmware's shell instead of the ROM bootloader.
-            // The flash would "succeed" without writing a byte.
-            //
-            // Strategy: try SYNC first. If it works, the chip is already in
-            // ROM (e.g. from a prior reboot_dl or a manual BOOT+RESET).
-            // Otherwise send `reboot_dl` to flip RTC_CNTL_FORCE_DOWNLOAD_BOOT
-            // and esp_restart(); the chip re-enumerates with the same USB
-            // descriptor so our existing serial handle keeps working, now
-            // talking to ROM instead of firmware.
             withContext(Dispatchers.IO) {
                 serial.withExclusivePort { port ->
                     val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
-                    _flashState.value = FlashState.Syncing
-                    val alreadyInRom = runCatching { flasher.sync(tries = 3) }.isSuccess
-                    if (!alreadyInRom) {
-                        _flashState.value = FlashState.Resetting
-                        appendLine("! Chip is running firmware; asking it to reboot into download mode")
-                        // Send reboot_dl through the normal write path by
-                        // using the raw port (we hold it exclusively here).
-                        val cmd = "reboot_dl\n".toByteArray()
-                        port.write(cmd, 500)
-                        // Give the chip time to call esp_restart(), re-boot
-                        // the ROM, and re-enumerate the USB-serial-JTAG
-                        // endpoint. 1.8 s is plenty on this hardware.
-                        Thread.sleep(1800)
-                        _flashState.value = FlashState.Syncing
-                        try {
-                            flasher.sync(tries = 10)
-                        } catch (t: Throwable) {
-                            throw IllegalStateException(
-                                "Couldn't talk to ROM bootloader. If the terminal doesn't " +
-                                    "show \"waiting for download\" yet, hold the BOOT button, " +
-                                    "tap RESET, release BOOT, then try Flash again. (${t.message})"
-                            )
-                        }
-                    } else {
-                        appendLine("! Chip already in ROM download mode")
-                    }
+                    syncIntoRomAndDetect(port, flasher)
                     flasher.flashImage(
                         image = bytes,
                         offset = offset,
@@ -1186,6 +1189,117 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         } catch (t: Throwable) {
             _flashState.value = FlashState.Error(t.message ?: "Flash failed")
             appendLine("! Flash failed: ${t.message}")
+        }
+    }
+
+    /**
+     * Flash multiple (uri, offset) pairs in one ROM session. Used by the
+     * Advanced Flash dialog to write a bootloader (0x0) + partitions
+     * (0x8000) + app (0x10000) combo, or any user-chosen set of images.
+     */
+    fun startAdvancedFlash(entries: List<Pair<Uri, Int>>) {
+        if (entries.isEmpty()) return
+        if (_flashState.value !is FlashState.Idle && _flashState.value !is FlashState.Done && _flashState.value !is FlashState.Error) return
+        if (state.value != ConnectionState.Connected) {
+            _flashState.value = FlashState.Error("Not connected. Plug the board in and tap Connect first.")
+            return
+        }
+        _flashState.value = FlashState.Preparing("Reading ${entries.size} image(s)...")
+        viewModelScope.launch {
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    entries.map { (uri, off) ->
+                        EspRomFlasher.FlashImage(off, loadFlashImage(uri))
+                    }
+                }
+                flashImagesInSession(loaded)
+            } catch (t: Throwable) {
+                _flashState.value = FlashState.Error(t.message ?: "Unknown error loading images")
+            }
+        }
+    }
+
+    private suspend fun flashImagesInSession(images: List<EspRomFlasher.FlashImage>) {
+        val started = System.currentTimeMillis()
+        val totalBytes = images.sumOf { it.data.size.toLong() }
+        try {
+            for (img in images) {
+                val head = img.data.take(16).joinToString(" ") { "%02x".format(it.toInt() and 0xFF) }
+                val md5 = java.security.MessageDigest.getInstance("MD5").digest(img.data)
+                    .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+                appendLine("! Image @ 0x${img.offset.toString(16)}: ${img.data.size} bytes, md5=$md5")
+                appendLine("!   first-16: $head")
+            }
+            var probeResult = "not captured"
+            withContext(Dispatchers.IO) {
+                serial.withExclusivePort { port ->
+                    val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
+                    syncIntoRomAndDetect(port, flasher)
+                    flasher.prepareForWrites()
+                    flasher.writeImages(
+                        images = images,
+                        onPhase = { phase ->
+                            _flashState.value = when (phase) {
+                                EspRomFlasher.Phase.Erasing -> FlashState.Erasing
+                                EspRomFlasher.Phase.Writing -> FlashState.Writing(0, totalBytes)
+                                EspRomFlasher.Phase.Finishing -> FlashState.Finishing
+                                else -> _flashState.value
+                            }
+                        },
+                        onProgress = { written, _ -> _flashState.value = FlashState.Writing(written, totalBytes) },
+                    )
+                    flasher.finish()
+                    probeResult = flasher.verifyProbe
+                    flasher.hardReset()
+                }
+            }
+            val took = System.currentTimeMillis() - started
+            _flashState.value = FlashState.Done(totalBytes, took, "${images.size} image(s)")
+            appendLine("! Flashed $totalBytes bytes across ${images.size} image(s) in ${took / 1000}s")
+            appendLine("! Verify: $probeResult")
+            runCatching { serial.disconnect() }
+        } catch (t: Throwable) {
+            _flashState.value = FlashState.Error(t.message ?: "Flash failed")
+            appendLine("! Flash failed: ${t.message}")
+        }
+    }
+
+    /**
+     * Full chip erase. Wipes every sector of the SPI flash via the ROM's
+     * ERASE_FLASH command. Takes tens of seconds on a 16 MB chip.
+     * UI should confirm before calling this -- it is NOT reversible and
+     * leaves the chip without bootable firmware.
+     */
+    fun startEraseFlash() {
+        if (_flashState.value !is FlashState.Idle && _flashState.value !is FlashState.Done && _flashState.value !is FlashState.Error) return
+        if (state.value != ConnectionState.Connected) {
+            _flashState.value = FlashState.Error("Not connected. Plug the board in and tap Connect first.")
+            return
+        }
+        _flashState.value = FlashState.Preparing("Preparing to erase...")
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            try {
+                appendLine("! Full chip erase requested")
+                withContext(Dispatchers.IO) {
+                    serial.withExclusivePort { port ->
+                        val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
+                        syncIntoRomAndDetect(port, flasher)
+                        flasher.prepareForWrites()
+                        flasher.eraseFlash(onPhase = { phase ->
+                            if (phase == EspRomFlasher.Phase.Erasing) _flashState.value = FlashState.Erasing
+                        })
+                        flasher.hardReset()
+                    }
+                }
+                val took = System.currentTimeMillis() - started
+                _flashState.value = FlashState.Done(0L, took, "erased")
+                appendLine("! Chip erased in ${took / 1000}s. Chip now has no firmware -- flash something to boot.")
+                runCatching { serial.disconnect() }
+            } catch (t: Throwable) {
+                _flashState.value = FlashState.Error(t.message ?: "Erase failed")
+                appendLine("! Erase failed: ${t.message}")
+            }
         }
     }
 

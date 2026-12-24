@@ -1,5 +1,6 @@
 package com.ghostesp.companion.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -9,21 +10,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Divider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.ghostesp.companion.flash.FlashState
 import com.ghostesp.companion.vm.GhostViewModel
-import androidx.compose.runtime.collectAsState
 
 /**
  * Pick a .bin / .zip from storage and drive the ESP32-S3 ROM flasher. Shows
@@ -32,44 +44,181 @@ import androidx.compose.runtime.collectAsState
 @Composable
 fun FlashDialog(vm: GhostViewModel, onDismiss: () -> Unit) {
     val state by vm.flashState.collectAsState()
+    var showAdvanced by remember { mutableStateOf(false) }
+    var confirmErase by remember { mutableStateOf(false) }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> uri?.let { vm.startFlashFromUri(it) } },
     )
 
+    val idleOrDone = state is FlashState.Idle || state is FlashState.Done || state is FlashState.Error
+
     AlertDialog(
         onDismissRequest = {
-            // Don't dismiss mid-flash; only when idle, done or error.
-            if (state is FlashState.Idle || state is FlashState.Done || state is FlashState.Error) {
-                vm.dismissFlashResult()
-                onDismiss()
-            }
+            if (idleOrDone) { vm.dismissFlashResult(); onDismiss() }
         },
         title = { Text("Flash firmware") },
         text = { FlashBody(state) },
         confirmButton = {
-            when (state) {
-                is FlashState.Idle, is FlashState.Done, is FlashState.Error -> {
+            if (idleOrDone) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = {
-                        // Accept .bin and .zip only. */* let the user pick a
-                        // PDF; the loader would happily try to flash it.
                         picker.launch(arrayOf(
                             "application/octet-stream",
                             "application/zip",
                             "application/x-zip-compressed",
                         ))
                     }) { Text("Pick file") }
+                    OutlinedButton(onClick = { showAdvanced = true }) { Text("Advanced") }
                 }
-                else -> Text("")
             }
         },
         dismissButton = {
-            if (state is FlashState.Idle || state is FlashState.Done || state is FlashState.Error) {
-                TextButton(onClick = { vm.dismissFlashResult(); onDismiss() }) { Text("Close") }
+            if (idleOrDone) {
+                Row {
+                    TextButton(onClick = { confirmErase = true }) { Text("Erase chip") }
+                    TextButton(onClick = { vm.dismissFlashResult(); onDismiss() }) { Text("Close") }
+                }
             }
         },
     )
+
+    if (showAdvanced) {
+        AdvancedFlashDialog(
+            vm = vm,
+            onDismiss = { showAdvanced = false },
+        )
+    }
+    if (confirmErase) {
+        AlertDialog(
+            onDismissRequest = { confirmErase = false },
+            title = { Text("Erase entire chip?") },
+            text = {
+                Text(
+                    "This wipes every byte of SPI flash. The chip will have no " +
+                        "firmware and won't boot until you flash something onto it.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmErase = false
+                    vm.startEraseFlash()
+                }) { Text("Erase") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmErase = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+private data class AdvancedEntry(val uri: Uri, val name: String, val offsetHex: String)
+
+@Composable
+private fun AdvancedFlashDialog(vm: GhostViewModel, onDismiss: () -> Unit) {
+    // Common presets: bootloader @ 0x0, partitions @ 0x8000, app @ 0x10000.
+    // User can edit each offset before flashing.
+    var entries by remember { mutableStateOf(listOf<AdvancedEntry>()) }
+    var pendingOffsetHex by remember { mutableStateOf("0x10000") }
+
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "image.bin"
+                entries = entries + AdvancedEntry(uri, name, pendingOffsetHex)
+                // Offer a sensible next offset: if they just added @0x0,
+                // suggest 0x8000; after 0x8000 suggest 0x10000.
+                pendingOffsetHex = when (pendingOffsetHex.lowercase()) {
+                    "0x0", "0" -> "0x8000"
+                    "0x8000" -> "0x10000"
+                    else -> pendingOffsetHex
+                }
+            }
+        },
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Advanced flash") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    "Flash multiple .bin files at specific offsets in one ROM session. " +
+                        "Common ESP32-S3 layout: bootloader @ 0x0, partitions @ 0x8000, app @ 0x10000.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = pendingOffsetHex,
+                        onValueChange = { pendingOffsetHex = it },
+                        label = { Text("Next offset") },
+                        singleLine = true,
+                        modifier = Modifier.width(140.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = {
+                        picker.launch(arrayOf("application/octet-stream", "*/*"))
+                    }) { Text("Add image") }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (entries.isEmpty()) {
+                    Text(
+                        "No images queued yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    entries.forEachIndexed { i, e ->
+                        Divider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(e.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                Text("@ ${e.offsetHex}", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = {
+                                entries = entries.toMutableList().also { it.removeAt(i) }
+                            }) { Icon(Icons.Default.Delete, contentDescription = "remove") }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = entries.isNotEmpty(),
+                onClick = {
+                    val parsed = entries.mapNotNull { e ->
+                        val off = parseOffset(e.offsetHex) ?: return@mapNotNull null
+                        e.uri to off
+                    }
+                    if (parsed.size == entries.size) {
+                        vm.startAdvancedFlash(parsed)
+                        onDismiss()
+                    }
+                },
+            ) { Text("Flash all") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+private fun parseOffset(s: String): Int? {
+    val trimmed = s.trim()
+    return runCatching {
+        if (trimmed.startsWith("0x", ignoreCase = true)) trimmed.substring(2).toInt(16)
+        else trimmed.toInt(16) // UI only hands us hex-looking strings
+    }.getOrNull()
 }
 
 @Composable
