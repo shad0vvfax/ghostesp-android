@@ -51,7 +51,7 @@ fun ShellScreen(vm: GhostViewModel, padding: PaddingValues) {
             OutlinedButton(onClick = { showFlash = true }) { Text("Flash") }
         }
         when (tab) {
-            0 -> CommandsScreen(vm, PaddingValues(0.dp))
+            0 -> CommandsScreen(vm, PaddingValues(0.dp), onSent = { tab = 1 })
             1 -> TerminalScreen(vm, PaddingValues(0.dp))
         }
     }

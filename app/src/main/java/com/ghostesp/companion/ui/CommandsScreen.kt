@@ -49,7 +49,7 @@ import com.ghostesp.companion.vm.GhostViewModel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun CommandsScreen(vm: GhostViewModel, padding: PaddingValues) {
+fun CommandsScreen(vm: GhostViewModel, padding: PaddingValues, onSent: () -> Unit = {}) {
     var query by rememberSaveable { mutableStateOf("") }
     var categoryFilter by rememberSaveable { mutableStateOf<Category?>(null) }
     var selected by remember { mutableStateOf<Command?>(null) }
@@ -103,6 +103,7 @@ fun CommandsScreen(vm: GhostViewModel, padding: PaddingValues) {
                 onSend = { line ->
                     vm.send(line)
                     selected = null
+                    onSent()
                 },
                 onDismiss = { selected = null },
             )

@@ -1,5 +1,8 @@
 package com.ghostesp.companion.ui
 
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,7 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,19 +34,30 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghostesp.companion.vm.GhostViewModel
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
     val log by vm.log.collectAsState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+
+    val exporter = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) writeLogToUri(context, uri, vm.log.value)
+    }
 
     LaunchedEffect(log.size) {
         if (log.isNotEmpty()) listState.animateScrollToItem(log.size - 1)
@@ -60,18 +76,29 @@ fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Serial log", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = {
+                    val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                    exporter.launch("ghostesp-serial-$ts.txt")
+                },
+                enabled = log.isNotEmpty(),
+            ) {
+                Icon(Icons.Default.FileDownload, contentDescription = null)
+                Text(" Export")
+            }
             TextButton(onClick = { vm.clearLog() }) { Text("Clear") }
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            items(log) { line -> LogLine(line) }
+        SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                items(log) { line -> LogLine(line) }
+            }
         }
 
         Row(
@@ -116,4 +143,14 @@ private fun LogLine(line: String) {
             .fillMaxWidth()
             .padding(horizontal = 6.dp, vertical = 1.dp),
     )
+}
+
+private fun writeLogToUri(context: Context, uri: android.net.Uri, log: List<String>) {
+    runCatching {
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            out.bufferedWriter().use { w ->
+                for (line in log) { w.write(line); w.write("\n") }
+            }
+        }
+    }
 }
