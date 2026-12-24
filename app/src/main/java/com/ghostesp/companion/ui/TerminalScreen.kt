@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ghostesp.companion.vm.GhostViewModel
+import com.ghostesp.companion.vm.LogEntry
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,11 +57,17 @@ fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
     val exporter = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
-        if (uri != null) writeLogToUri(context, uri, vm.log.value)
+        if (uri != null) writeLogToUri(context, uri, vm.log.value.map { it.text })
     }
 
+    // Sticky-bottom scroll: only auto-follow when the user is already near
+    // the end. If they scrolled up to read something, don't yank the view.
     LaunchedEffect(log.size) {
-        if (log.isNotEmpty()) listState.animateScrollToItem(log.size - 1)
+        if (log.isEmpty()) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val nearBottom = lastVisible < 0 || lastVisible >= log.size - 3
+        if (nearBottom) listState.animateScrollToItem(log.size - 1)
     }
 
     Column(
@@ -97,7 +104,7 @@ fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
                     .padding(horizontal = 8.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
-                items(log) { line -> LogLine(line) }
+                items(log, key = { it.id }) { entry -> LogLine(entry.text) }
             }
         }
 

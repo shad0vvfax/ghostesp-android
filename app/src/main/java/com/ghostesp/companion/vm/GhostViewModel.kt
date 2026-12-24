@@ -55,6 +55,9 @@ private const val MAX_TRAIL_POINTS = 2000
 
 enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList, FlockList }
 
+/** One line of terminal output with a monotonic id so LazyColumn can key stably across drops. */
+data class LogEntry(val id: Long, val text: String)
+
 enum class BleMode { Advertisers, AirTags, Detected, Flippers }
 
 class GhostViewModel(app: Application) : AndroidViewModel(app) {
@@ -70,8 +73,19 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val _detectedChip = MutableStateFlow<EspRomFlasher.ChipType?>(null)
     val detectedChip: StateFlow<EspRomFlasher.ChipType?> = _detectedChip.asStateFlow()
 
-    private val _log = MutableStateFlow<List<String>>(emptyList())
-    val log: StateFlow<List<String>> = _log.asStateFlow()
+    // Log buffer uses a coalescing publisher: a background ArrayDeque collects
+    // every incoming line under a sync lock, and a 16ms coroutine ticks a
+    // snapshot into _log at most once per frame. This keeps ingest cheap
+    // during bursts (hundreds of lines/sec from monitor/wdstream): ingestion
+    // allocates one LogEntry per line, no full-list copies per-append, and
+    // the UI only recomposes once per frame no matter the rate.
+    private val _log = MutableStateFlow<List<LogEntry>>(emptyList())
+    val log: StateFlow<List<LogEntry>> = _log.asStateFlow()
+    private val logLock = Any()
+    private val logBuffer = ArrayDeque<LogEntry>(MAX_LINES + 32)
+    private var logSeq = 0L
+    private var logDirty = false
+    private var logCoalescerStarted = false
 
     val errors = serial.errors.stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
@@ -295,6 +309,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearLog() {
+        synchronized(logLock) {
+            logBuffer.clear()
+            logDirty = false
+        }
         _log.value = emptyList()
         lineBuffer = StringBuilder()
     }
@@ -1194,14 +1212,36 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun appendLines(newLines: List<String>) {
-        _log.update { prev ->
-            val combined = prev + newLines
-            if (combined.size <= MAX_LINES) combined
-            else combined.takeLast(MAX_LINES)
+        if (newLines.isEmpty()) return
+        synchronized(logLock) {
+            for (line in newLines) logBuffer.addLast(LogEntry(++logSeq, line))
+            while (logBuffer.size > MAX_LINES) logBuffer.removeFirst()
+            logDirty = true
         }
+        ensureLogCoalescer()
     }
 
     private fun appendLine(s: String) { appendLines(listOf(s)) }
+
+    private fun ensureLogCoalescer() {
+        if (logCoalescerStarted) return
+        synchronized(logLock) {
+            if (logCoalescerStarted) return
+            logCoalescerStarted = true
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                delay(16)
+                val snap: List<LogEntry>? = synchronized(logLock) {
+                    if (!logDirty) null else {
+                        logDirty = false
+                        logBuffer.toList()
+                    }
+                }
+                if (snap != null) _log.value = snap
+            }
+        }
+    }
 
     // ---- Firmware flashing (ESP32-S3 ROM bootloader) ----
 
