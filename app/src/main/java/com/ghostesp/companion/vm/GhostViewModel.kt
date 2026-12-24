@@ -1097,40 +1097,52 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Reset the chip into ROM download mode (via `reboot_dl` if firmware
-     * is running, otherwise a no-op because we're already in ROM), SYNC,
-     * and detect the chip family. Call inside a [UsbSerialManager.withExclusivePort]
-     * block, passing the active port and flasher.
+     * Reset the chip into ROM download mode, SYNC, and detect the chip
+     * family. Tries three strategies in order:
      *
-     * The ESP32-S3 USB-serial-JTAG peripheral is owned by GhostESP
-     * firmware once it boots, and firmware's CDC driver eats DTR/RTS
-     * line-control changes -- so our flasher's DTR/RTS "reset to
-     * bootloader" dance does nothing. Hence the `reboot_dl` text
-     * command, which flips RTC_CNTL_FORCE_DOWNLOAD_BOOT and calls
-     * esp_restart(). On third-party firmware without `reboot_dl`, the
-     * user has to hold BOOT+RESET manually -- the error message says so.
+     * 1. SYNC right away. The chip is already in ROM (prior reboot_dl,
+     *    manual BOOT+RESET, freshly erased chip).
+     * 2. DTR/RTS reset dance. Works on the Lonely Binary S3 Gold's
+     *    UART bridge port (CH343/CP210x) and any other board with an
+     *    auto-reset circuit. No-ops on the native USB-serial-JTAG port
+     *    because the S3's USB CDC stack eats line-control changes.
+     * 3. `reboot_dl` text command. Works only when GhostESP firmware is
+     *    running; it flips RTC_CNTL_FORCE_DOWNLOAD_BOOT and calls
+     *    esp_restart(). Garbage into any other firmware's shell, but
+     *    harmless since we'll have already given up on it.
+     *
+     * If all three fail, the chip is running third-party firmware on the
+     * native USB port -- user must hold BOOT+RESET by hand.
      */
     private fun syncIntoRomAndDetect(port: UsbSerialPort, flasher: EspRomFlasher) {
         _flashState.value = FlashState.Syncing
-        val alreadyInRom = runCatching { flasher.sync(tries = 3) }.isSuccess
-        if (!alreadyInRom) {
-            _flashState.value = FlashState.Resetting
-            appendLine("! Chip is running firmware; asking it to reboot into download mode")
-            val cmd = "reboot_dl\n".toByteArray()
-            port.write(cmd, 500)
-            Thread.sleep(1800)
-            _flashState.value = FlashState.Syncing
-            try {
-                flasher.sync(tries = 10)
-            } catch (t: Throwable) {
-                throw IllegalStateException(
-                    "Couldn't talk to ROM bootloader. If the chip isn't running " +
-                        "GhostESP firmware (no reboot_dl command), hold the BOOT button, " +
-                        "tap RESET, release BOOT, then try again. (${t.message})"
-                )
-            }
-        } else {
+        if (runCatching { flasher.sync(tries = 3) }.isSuccess) {
             appendLine("! Chip already in ROM download mode")
+        } else {
+            _flashState.value = FlashState.Resetting
+            appendLine("! Trying DTR/RTS reset (works on UART bridge port)")
+            runCatching { flasher.resetToBootloader() }
+            _flashState.value = FlashState.Syncing
+            if (runCatching { flasher.sync(tries = 5) }.isSuccess) {
+                appendLine("! Entered ROM via DTR/RTS")
+            } else {
+                _flashState.value = FlashState.Resetting
+                appendLine("! DTR/RTS didn't take; trying reboot_dl (GhostESP only)")
+                port.write("reboot_dl\n".toByteArray(), 500)
+                Thread.sleep(1800)
+                _flashState.value = FlashState.Syncing
+                try {
+                    flasher.sync(tries = 10)
+                    appendLine("! Entered ROM via reboot_dl")
+                } catch (t: Throwable) {
+                    throw IllegalStateException(
+                        "Couldn't talk to ROM bootloader on either port. " +
+                            "If this is the native USB port and the chip isn't running GhostESP " +
+                            "(no reboot_dl), try the UART bridge port instead, or hold the BOOT " +
+                            "button, tap RESET, release BOOT, then flash again. (${t.message})"
+                    )
+                }
+            }
         }
         val detected = runCatching { flasher.detectChip() }.getOrNull()
         appendLine("! Chip: ${detected?.displayName ?: "detect failed, assuming ESP32-S3-like"}")
