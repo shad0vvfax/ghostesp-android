@@ -96,15 +96,20 @@ fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
             TextButton(onClick = { vm.clearLog() }) { Text("Clear") }
         }
 
-        SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-            ) {
-                items(log, key = { it.id }) { entry -> LogLine(entry.text) }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+        ) {
+            // SelectionContainer around the LazyColumn itself eats the
+            // weight constraint (known Compose issue), so wrap each line
+            // individually. Selection spans one line, which is what you
+            // want for copying a command / error / MAC anyway.
+            items(log, key = { it.id }) { entry ->
+                SelectionContainer { LogLine(entry.text) }
             }
         }
 
