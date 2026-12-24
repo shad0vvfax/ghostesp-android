@@ -42,6 +42,7 @@ import com.ghostesp.companion.vm.GhostViewModel
 fun MainScreen(vm: GhostViewModel) {
     val state by vm.state.collectAsState()
     val device by vm.device.collectAsState()
+    val detectedChip by vm.detectedChip.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
 
     Scaffold(
@@ -51,7 +52,7 @@ fun MainScreen(vm: GhostViewModel) {
                     Column {
                         Text("GhostESP")
                         Text(
-                            text = statusLine(state, device?.productName),
+                            text = statusLine(state, detectedChip?.displayName ?: device?.productName),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }

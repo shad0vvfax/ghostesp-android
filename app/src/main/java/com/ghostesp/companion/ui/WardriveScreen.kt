@@ -14,6 +14,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -59,6 +66,8 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     val state by vm.state.collectAsState()
     val active by vm.wardrivingActive.collectAsState()
     val fix by vm.gpsFix.collectAsState()
+    // Map size cycle: Small (default) -> Big -> Hidden -> Small. 0dp hides.
+    var mapHeightDp by remember { mutableStateOf(180) }
     val trail by vm.gpsTrail.collectAsState()
     val obs by vm.observations.collectAsState()
     val gpsSource by vm.gpsSource.collectAsState()
@@ -263,24 +272,30 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
 
         HorizontalDivider()
 
-        Card(
-            modifier = Modifier.fillMaxWidth().height(260.dp).padding(12.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        ) {
-            if (trail.isEmpty() && obs.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (active) "Waiting for GPS fix…" else "Tap Start to begin wardriving",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        // Map/list split: user cycles through Small (180dp) / Big (380dp) /
+        // Hidden. Small is the default because the list is usually what
+        // matters while driving; Big is for reviewing geography; Hidden
+        // gives the list the whole screen for long sessions.
+        if (mapHeightDp > 0) {
+            Card(
+                modifier = Modifier.fillMaxWidth().height(mapHeightDp.dp).padding(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                if (trail.isEmpty() && obs.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (active) "Waiting for GPS fix…" else "Tap Start to begin wardriving",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    WardriveMap(
+                        trail = trail,
+                        observations = obs.values,
+                        currentFix = fix,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
-            } else {
-                WardriveMap(
-                    trail = trail,
-                    observations = obs.values,
-                    currentFix = fix,
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
         }
 
@@ -299,11 +314,29 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
             }
         }
 
-        Text(
-            text = "Observations (${obs.size})",
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Observations (${obs.size})",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f),
+            )
+            // Cycle: 180 (Small) -> 380 (Big) -> 0 (Hidden) -> 180
+            val (icon, label) = when (mapHeightDp) {
+                180 -> Icons.Default.ExpandLess to "expand map"
+                380 -> Icons.Default.ExpandMore to "hide map"
+                else -> Icons.Default.Map to "show map"
+            }
+            IconButton(onClick = {
+                mapHeightDp = when (mapHeightDp) {
+                    180 -> 380
+                    380 -> 0
+                    else -> 180
+                }
+            }) { Icon(icon, contentDescription = label) }
+        }
 
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),

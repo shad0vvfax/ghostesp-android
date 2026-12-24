@@ -34,6 +34,7 @@ class EspRomFlasher(
         Esp32S2("ESP32-S2",     extendedFlashBegin = true),
         Esp32S3("ESP32-S3",     extendedFlashBegin = true),
         Esp32C3("ESP32-C3",     extendedFlashBegin = true),
+        Esp32C5("ESP32-C5",     extendedFlashBegin = true),
         Esp32C6("ESP32-C6",     extendedFlashBegin = true),
         Esp8266("ESP8266",      extendedFlashBegin = false),
         // Fallback for an unknown post-2020 chip. Extended FLASH_BEGIN
@@ -92,6 +93,7 @@ class EspRomFlasher(
         private val MAGIC_ESP32_S2 = intArrayOf(0x000007C6)
         private val MAGIC_ESP32_S3 = intArrayOf(0x9, 0x000007C7, 0xDD2BD6F7.toInt())
         private val MAGIC_ESP32_C3 = intArrayOf(0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F)
+        private val MAGIC_ESP32_C5 = intArrayOf(0x1101406F, 0x9AC1816F)
         private val MAGIC_ESP32_C6 = intArrayOf(0x2CE0806F)
 
         // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
@@ -380,6 +382,7 @@ class EspRomFlasher(
             in MAGIC_ESP32_S2.toList() -> ChipType.Esp32S2
             in MAGIC_ESP32_S3.toList() -> ChipType.Esp32S3
             in MAGIC_ESP32_C3.toList() -> ChipType.Esp32C3
+            in MAGIC_ESP32_C5.toList() -> ChipType.Esp32C5
             in MAGIC_ESP32_C6.toList() -> ChipType.Esp32C6
             else -> ChipType.Unknown
         }

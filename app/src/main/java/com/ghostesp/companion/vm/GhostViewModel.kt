@@ -64,6 +64,12 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<ConnectionState> = serial.state
     val device: StateFlow<DeviceInfo?> = serial.device
 
+    // Set when detectChip succeeds during flash. Persists for the life of
+    // the VM so the header can show "ESP32-S3" etc. on subsequent connects
+    // without re-running detect (which needs ROM access).
+    private val _detectedChip = MutableStateFlow<EspRomFlasher.ChipType?>(null)
+    val detectedChip: StateFlow<EspRomFlasher.ChipType?> = _detectedChip.asStateFlow()
+
     private val _log = MutableStateFlow<List<String>>(emptyList())
     val log: StateFlow<List<String>> = _log.asStateFlow()
 
@@ -1161,6 +1167,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         }
         val detected = runCatching { flasher.detectChip() }.getOrNull()
         appendLine("! Chip: ${detected?.displayName ?: "detect failed, assuming ESP32-S3-like"}")
+        if (detected != null) _detectedChip.value = detected
     }
 
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
