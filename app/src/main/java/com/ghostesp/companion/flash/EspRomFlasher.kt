@@ -93,7 +93,7 @@ class EspRomFlasher(
         private val MAGIC_ESP32_S2 = intArrayOf(0x000007C6)
         private val MAGIC_ESP32_S3 = intArrayOf(0x9, 0x000007C7, 0xDD2BD6F7.toInt())
         private val MAGIC_ESP32_C3 = intArrayOf(0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F)
-        private val MAGIC_ESP32_C5 = intArrayOf(0x1101406F, 0x9AC1816F)
+        private val MAGIC_ESP32_C5 = intArrayOf(0x1101406F, 0x9AC1816F.toInt())
         private val MAGIC_ESP32_C6 = intArrayOf(0x2CE0806F)
 
         // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
