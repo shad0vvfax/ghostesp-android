@@ -24,6 +24,7 @@ import android.hardware.usb.UsbManager
 import com.ghostesp.companion.flash.EspRomFlasher
 import com.ghostesp.companion.flash.FlashState
 import com.hoho.android.usbserial.driver.UsbSerialPort
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
@@ -1384,13 +1385,15 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         // least a prompt/echo byte back; if we got nothing the handle is
         // the zombie case and the user needs to replug.
         val sawBytes = withTimeoutOrNull(1500) {
-            val collector = kotlinx.coroutines.async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                serial.incoming.first { it.isNotEmpty() }
+            kotlinx.coroutines.coroutineScope {
+                val collector = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    serial.incoming.first { it.isNotEmpty() }
+                }
+                delay(150)
+                serial.send("\n")
+                collector.await()
+                true
             }
-            delay(150)
-            serial.send("\n")
-            collector.await()
-            true
         } == true
         if (sawBytes) {
             appendLine("! Reconnected and shell is live.")
