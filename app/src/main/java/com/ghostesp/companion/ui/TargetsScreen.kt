@@ -74,13 +74,18 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
             SegmentedButton(
                 selected = tabIndex == 0,
                 onClick = { tabIndex = 0 },
-                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
             ) { Text("Access points") }
             SegmentedButton(
                 selected = tabIndex == 1,
                 onClick = { tabIndex = 1 },
-                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
             ) { Text("Stations") }
+            SegmentedButton(
+                selected = tabIndex == 2,
+                onClick = { tabIndex = 2 },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+            ) { Text("Detectors") }
         }
 
         if (state != ConnectionState.Connected) {
@@ -95,6 +100,7 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
         when (tabIndex) {
             0 -> ApPane(vm, parseMode == ParseMode.Aps)
             1 -> StationPane(vm, parseMode == ParseMode.Stations)
+            2 -> DetectorsPane(vm)
         }
     }
 }

@@ -53,7 +53,7 @@ private const val MAX_LINES = 2000
 private const val MAX_RSSI_SAMPLES = 240
 private const val MAX_TRAIL_POINTS = 2000
 
-enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList }
+enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList, FlockList }
 
 enum class BleMode { Advertisers, AirTags, Detected, Flippers }
 
@@ -177,6 +177,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // Wardriving state ─────────────────────────────────────────────────────
     private val _wardrivingActive = MutableStateFlow(false)
     val wardrivingActive: StateFlow<Boolean> = _wardrivingActive.asStateFlow()
+
+    // ── Wi-Fi detectors (flockscan, pineap) ────────────────────────────────
+    private val _flockActive = MutableStateFlow(false)
+    val flockActive: StateFlow<Boolean> = _flockActive.asStateFlow()
+    private val _pineapActive = MutableStateFlow(false)
+    val pineapActive: StateFlow<Boolean> = _pineapActive.asStateFlow()
+    private val wifiDetMap = linkedMapOf<String, com.ghostesp.companion.data.WifiDetection>()
+    private val _wifiDetections = MutableStateFlow<List<com.ghostesp.companion.data.WifiDetection>>(emptyList())
+    val wifiDetections: StateFlow<List<com.ghostesp.companion.data.WifiDetection>> = _wifiDetections.asStateFlow()
+    // Line-by-line pineap block accumulator (block spans 4 lines).
+    private var pineapBlock: PineapBlock? = null
+    private data class PineapBlock(var mac: String? = null, var ch: Int? = null, var rssi: Int? = null, var ssids: String? = null)
 
     private val _gpsFix = MutableStateFlow<GpsFix?>(null)
     val gpsFix: StateFlow<GpsFix?> = _gpsFix.asStateFlow()
@@ -345,6 +357,114 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         _parseMode.value = mode
         action()
         armParseTimeout()
+    }
+
+    // ── Wi-Fi detectors ────────────────────────────────────────────────────
+    fun startFlockScan() { _flockActive.value = true; send("flockscan") }
+    fun stopFlockScan() { send("flockstop"); _flockActive.value = false }
+    fun refreshFlockList() = startListing(ParseMode.FlockList) {
+        // Drop stale flock rows so the refresh reflects firmware state 1:1.
+        wifiDetMap.values.filter { it.kind == com.ghostesp.companion.data.WifiDetectionKind.Flock }
+            .forEach { wifiDetMap.remove(it.id) }
+        _wifiDetections.value = wifiDetMap.values.toList()
+        send("flocklist")
+    }
+    fun startPineap() { _pineapActive.value = true; send("pineap") }
+    fun stopPineap() { send("pineap -s"); _pineapActive.value = false }
+    fun clearWifiDetections() {
+        wifiDetMap.clear()
+        _wifiDetections.value = emptyList()
+        pineapBlock = null
+    }
+
+    /**
+     * Parse one serial line for a live Wi-Fi-detector event. These lines
+     * can arrive at any time (not gated by ParseMode), so this is called
+     * from the always-on side of tryParse.
+     */
+    private fun feedWifiDetector(line: String) {
+        val now = System.currentTimeMillis()
+        val clean = line.trim()
+
+        // [FLOCK] Surveillance device detected: <method> | MAC: aa:bb:... |
+        //   Signal: Strong (-42dBm) | Ch: 6[ | SSID: name] | Hits: 42
+        if (clean.startsWith("[FLOCK]")) {
+            val macRx = Regex("MAC:\\s*([0-9a-fA-F:]{17})").find(clean) ?: return
+            val mac = macRx.groupValues[1].uppercase()
+            val rssi = Regex("\\((-?\\d+)dBm\\)").find(clean)?.groupValues?.get(1)?.toIntOrNull()
+            val ch = Regex("Ch:\\s*(\\d+)").find(clean)?.groupValues?.get(1)?.toIntOrNull()
+            val ssid = Regex("SSID:\\s*([^|]+?)(?:\\s*\\||$)").find(clean)?.groupValues?.get(1)?.trim()
+            val hits = Regex("Hits:\\s*(\\d+)").find(clean)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            // Method token is the first field after the ": " heading.
+            val method = Regex("]\\s*[^:]+:\\s*([^|]+?)\\s*\\|").find(clean)?.groupValues?.get(1)?.trim() ?: "flock"
+            wifiDetMap[mac] = com.ghostesp.companion.data.WifiDetection(
+                id = mac, kind = com.ghostesp.companion.data.WifiDetectionKind.Flock,
+                mac = mac, rssi = rssi, channel = ch, label = method, ssid = ssid,
+                hits = hits, confidence = "HIGH", lastSeen = now,
+            )
+            _wifiDetections.value = wifiDetMap.values.toList()
+            return
+        }
+
+        // Pineap block (4 lines starting from "Pineapple detected!" or
+        // "Pineapple OUI match!"):
+        //   BSSID: aa:bb:...
+        //   Channel: N
+        //   RSSI: -N
+        //   SSIDs (N): foo,bar,...
+        if (clean.startsWith("Pineapple detected!") || clean.startsWith("Pineapple OUI match!")) {
+            pineapBlock = PineapBlock()
+            return
+        }
+        val pb = pineapBlock
+        if (pb != null) {
+            when {
+                clean.startsWith("BSSID:") -> pb.mac = clean.removePrefix("BSSID:").trim().uppercase()
+                clean.startsWith("Channel:") -> pb.ch = clean.removePrefix("Channel:").trim().toIntOrNull()
+                clean.startsWith("RSSI:") -> pb.rssi = clean.removePrefix("RSSI:").trim().toIntOrNull()
+                clean.startsWith("SSIDs") -> {
+                    pb.ssids = clean.substringAfter(":", "").trim()
+                    val mac = pb.mac
+                    if (mac != null && mac.length == 17) {
+                        wifiDetMap[mac] = com.ghostesp.companion.data.WifiDetection(
+                            id = mac, kind = com.ghostesp.companion.data.WifiDetectionKind.Pineap,
+                            mac = mac, rssi = pb.rssi, channel = pb.ch,
+                            label = pb.ssids ?: "", ssid = null,
+                            hits = (wifiDetMap[mac]?.hits ?: 0) + 1,
+                            confidence = null, lastSeen = now,
+                        )
+                        _wifiDetections.value = wifiDetMap.values.toList()
+                    }
+                    pineapBlock = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Parse one row of the `flocklist` table:
+     *   "%-3d %-18s %-17s %-4s %-8s %3d %5d %s"
+     *   e.g. "  0 AA:BB:CC:DD:EE:FF  oui-flock-mac     HIGH Strong (-42dBm)  11    42 MyAP"
+     * The signal field contains a space + parens, so parse with a regex
+     * rather than whitespace split.
+     */
+    private fun feedFlockList(line: String) {
+        val m = Regex(
+            "^\\s*(\\d+)\\s+([0-9a-fA-F:]{17})\\s+(\\S+)\\s+(HIGH|LOW)\\s+(\\S+)\\s*\\(\\s*(-?\\d+)d\\s*\\)\\s+(\\d+)\\s+(\\d+)\\s+(.*)$"
+        ).find(line) ?: return
+        val mac = m.groupValues[2].uppercase()
+        val method = m.groupValues[3]
+        val conf = m.groupValues[4]
+        val rssi = m.groupValues[6].toIntOrNull()
+        val ch = m.groupValues[7].toIntOrNull()
+        val hits = m.groupValues[8].toIntOrNull() ?: 0
+        val ssid = m.groupValues[9].trim().takeUnless { it == "-" || it.isEmpty() }
+        wifiDetMap[mac] = com.ghostesp.companion.data.WifiDetection(
+            id = mac, kind = com.ghostesp.companion.data.WifiDetectionKind.Flock,
+            mac = mac, rssi = rssi, channel = ch, label = method, ssid = ssid,
+            hits = hits, confidence = conf, lastSeen = System.currentTimeMillis(),
+        )
+        _wifiDetections.value = wifiDetMap.values.toList()
     }
 
     private fun armParseTimeout() {
@@ -823,9 +943,19 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                     armParseTimeout()
                 }
             }
+            ParseMode.FlockList -> {
+                for (line in newLines) feedFlockList(line)
+                armParseTimeout()
+            }
         }
         if (_tracking.value != null) feedTracking(newLines)
         if (_wardrivingActive.value) feedWardrive(newLines)
+        // Wi-Fi detector events ([FLOCK] lines and Pineapple blocks) arrive
+        // asynchronously while flockscan / pineap are active; parse them
+        // unconditionally so the Detectors tab fills in real time.
+        if (_flockActive.value || _pineapActive.value) {
+            for (line in newLines) feedWifiDetector(line)
+        }
     }
 
     private fun feedWardrive(newLines: List<String>) {
