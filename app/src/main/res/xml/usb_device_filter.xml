@@ -4,10 +4,18 @@
     <usb-device vendor-id="4292" />
     <!-- CH34x (QinHeng) -->
     <usb-device vendor-id="6790" />
+    <!-- QinHeng Electronics CH340/CH341 (alternate VID 0x4348) -->
+    <usb-device vendor-id="17224" />
     <!-- FTDI -->
     <usb-device vendor-id="1027" />
     <!-- Espressif native USB (ESP32-S3/C3/S2 built-in USB-CDC) -->
     <usb-device vendor-id="12346" />
     <!-- Prolific -->
     <usb-device vendor-id="1659" />
+    <!-- CDC-ACM catch-all: any USB device reporting Communications class +
+         Abstract Control Model subclass (class 2 / subclass 2). This covers
+         modern WCH bridges (CH343, CH9102F), some CP210x variants, and
+         generic USB-CDC-compatible UART chips whose VID/PID we don't
+         explicitly list above. -->
+    <usb-device class="2" subclass="2" />
 </resources>

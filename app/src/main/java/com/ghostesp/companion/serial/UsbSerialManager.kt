@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver
 import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialDriver
@@ -123,8 +124,21 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         UsbSerialProber(table)
     }
 
-    fun listDevices(): List<UsbSerialDriver> =
-        serialProber.findAllDrivers(usbManager)
+    fun listDevices(): List<UsbSerialDriver> {
+        val known = serialProber.findAllDrivers(usbManager).toMutableList()
+        // Sweep for any attached USB device that enumerates as CDC-ACM but
+        // isn't in either probe table (modern WCH/CP210x revisions,
+        // generic CDC bridges). Add a raw CdcAcmSerialDriver so the manual
+        // Connect button can pick them up.
+        val knownDevices = known.map { it.device }.toSet()
+        for (device in usbManager.deviceList.values) {
+            if (device in knownDevices) continue
+            if (runCatching { CdcAcmSerialDriver.probe(device) }.getOrDefault(false)) {
+                known += CdcAcmSerialDriver(device)
+            }
+        }
+        return known
+    }
 
     // Serialise connect() so the manifest USB_DEVICE_ATTACHED path and the
     // runtime BroadcastReceiver can't both walk the state machine from
@@ -168,10 +182,18 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         synchronized(connectLock) {
             if (_state.value != ConnectionState.Disconnected &&
                 _state.value != ConnectionState.Error) return
+            // Three-tier resolution, same strategy the upstream GhostESP
+            // Companion uses: default prober → custom PID overlay → raw
+            // CdcAcmSerialDriver.probe(). The CDC-ACM fallback is what
+            // actually rescues boards like the Lonely Binary S3 Gold whose
+            // bridge chip (CH343 variant on PID 0x55D5) isn't in either
+            // probe table but *does* enumerate as a USB-CDC device, which
+            // CdcAcmSerialDriver can drive directly.
             val driver = serialProber.probeDevice(device)
+                ?: runCatching {
+                    if (CdcAcmSerialDriver.probe(device)) CdcAcmSerialDriver(device) else null
+                }.getOrNull()
                 ?: run {
-                    // Not a known serial-class device; fall back to the
-                    // generic lookup so we at least report a useful error.
                     _state.value = ConnectionState.Disconnected
                     connect()
                     return
