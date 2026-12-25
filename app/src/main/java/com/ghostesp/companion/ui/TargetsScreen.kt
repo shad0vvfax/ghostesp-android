@@ -40,9 +40,14 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -113,11 +118,11 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(onClick = { vm.scanAndListAps(10) }) {
-                Icon(Icons.Default.Refresh, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Scan (10s)")
-            }
+            ScanDurationButton(
+                default = 10,
+                options = intArrayOf(5, 10, 15, 30, 60, 120),
+                onScan = { s -> vm.scanAndListAps(s) },
+            )
             OutlinedButton(onClick = { vm.refreshAps() }) { Text("list -a") }
             TextButton(onClick = { vm.stopScan() }) {
                 Icon(Icons.Default.Stop, contentDescription = null)
@@ -199,11 +204,11 @@ private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(onClick = { vm.scanAndListStations(20) }) {
-                Icon(Icons.Default.Refresh, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text("Scan (20s)")
-            }
+            ScanDurationButton(
+                default = 20,
+                options = intArrayOf(10, 20, 30, 60, 120, 300),
+                onScan = { s -> vm.scanAndListStations(s) },
+            )
             OutlinedButton(onClick = { vm.refreshStations() }) { Text("list -s") }
             TextButton(onClick = { vm.stopScan() }) {
                 Icon(Icons.Default.Stop, contentDescription = null)
@@ -408,5 +413,46 @@ private fun RssiBars(rssi: Int?) {
         color = MaterialTheme.colorScheme.secondary,
         modifier = Modifier.padding(start = 8.dp),
     )
+}
+
+/**
+ * Split-button pattern: tapping the left half starts a scan at the currently
+ * selected duration; tapping the right ▼ half opens a menu to change it.
+ * Selection is remembered across recomposition within the tab via rememberSaveable.
+ *
+ * `default` seeds the first render and dictates the preferred firmware duration
+ * for a given scan type (10s works for AP scans in dense areas because our
+ * hop-profile sweep finishes in ~4-6s + slack; station scans want 20s+ because
+ * stations only reveal themselves when they transmit, so longer = more coverage).
+ */
+@Composable
+private fun ScanDurationButton(
+    default: Int,
+    options: IntArray,
+    onScan: (Int) -> Unit,
+) {
+    var seconds by rememberSaveable { mutableIntStateOf(default) }
+    var expanded by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { onScan(seconds) }) {
+            Icon(Icons.Default.Refresh, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Scan (${seconds}s)")
+        }
+        TextButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 4.dp),
+        ) {
+            Icon(Icons.Default.ArrowDropDown, contentDescription = "Change scan duration")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { s ->
+                DropdownMenuItem(
+                    text = { Text("${s}s${if (s == seconds) "  ✓" else ""}") },
+                    onClick = { seconds = s; expanded = false },
+                )
+            }
+        }
+    }
 }
 
