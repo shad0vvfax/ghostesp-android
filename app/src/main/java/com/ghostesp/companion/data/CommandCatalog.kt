@@ -14,6 +14,7 @@ enum class Category(val label: String) {
     BEACON("Beacon Spam"),
     ATTACK("Attacks"),
     SCANNERS("Network Scanners"),
+    BADUSB("BadUSB (HID)"),
     SHELL("Shell / System"),
     MISC("Misc"),
 }
@@ -531,6 +532,107 @@ object CommandCatalog {
         add(Command("flockstop", Category.SCANNERS, "Stop Flock detection.",
             "flockstop",
             listOf(CommandPreset("Stop", "flockstop"))))
+
+        // ─── BadUSB (HID + DuckyScript) ──────────────────────────────────────
+        // Requires CONFIG_HAS_BADUSB=y firmware build (S3 only). When any of
+        // these commands run, TinyUSB takes the native USB-OTG peripheral
+        // for HID -- stay on the UART bridge port for the companion to keep
+        // serial comms. The dedicated Shell > BadUSB sub-tab wraps most of
+        // this surface in a friendlier UI; the entries here are the raw
+        // command-line equivalents for scripting from the Cmds tab.
+        add(Command("badusb list", Category.BADUSB, "List DuckyScripts on /mnt/ghostesp/badusb/.",
+            "badusb list",
+            listOf(CommandPreset("List scripts", "badusb list"))))
+        add(Command("badusb run", Category.BADUSB, "Run a DuckyScript file from the SD card, or the firmware's builtin.",
+            "badusb run <filename|builtin>",
+            listOf(
+                CommandPreset("Run builtin", "badusb run builtin"),
+                CommandPreset("Run demo.txt", "badusb run demo.txt"),
+            )))
+        add(Command("badusb exec", Category.BADUSB, "Execute an inline DuckyScript (next bytes, <size> long).",
+            "badusb exec <size_bytes>",
+            listOf(CommandPreset("Exec 256B script", "badusb exec 256"))))
+        add(Command("badusb stop", Category.BADUSB, "Stop the running script / jiggler / keyboard / trackpad.",
+            "badusb stop",
+            listOf(CommandPreset("Stop", "badusb stop"))))
+        add(Command("badusb type", Category.BADUSB, "Type ad-hoc text through the HID keyboard.",
+            "badusb type <text>",
+            listOf(CommandPreset("Type hello", "badusb type hello world"))))
+        add(Command("badusb type_char", Category.BADUSB, "Type a single character (raw).",
+            "badusb type_char <char>",
+            listOf(CommandPreset("Type A", "badusb type_char A"))))
+        add(Command("badusb keysend", Category.BADUSB, "Send a HID keycode with modifier mask.",
+            "badusb keysend <modifier_mask> <keycode>",
+            listOf(
+                CommandPreset("Enter key", "badusb keysend 0 40"),
+                CommandPreset("Win+R", "badusb keysend 8 21"),
+                CommandPreset("Ctrl+Alt+Del", "badusb keysend 5 76"),
+            )))
+        add(Command("badusb jiggle_start", Category.BADUSB, "Start the mouse jiggler (defeats idle timeout).",
+            "badusb jiggle_start",
+            listOf(CommandPreset("Start jiggler", "badusb jiggle_start"))))
+        add(Command("badusb jiggle_stop", Category.BADUSB, "Stop the mouse jiggler.",
+            "badusb jiggle_stop",
+            listOf(CommandPreset("Stop jiggler", "badusb jiggle_stop"))))
+        add(Command("badusb keyboard_start", Category.BADUSB, "Bring up the HID keyboard interface.",
+            "badusb keyboard_start",
+            listOf(CommandPreset("Keyboard on", "badusb keyboard_start"))))
+        add(Command("badusb keyboard_stop", Category.BADUSB, "Tear down the HID keyboard interface.",
+            "badusb keyboard_stop",
+            listOf(CommandPreset("Keyboard off", "badusb keyboard_stop"))))
+        add(Command("badusb trackpad_start", Category.BADUSB, "Bring up the HID mouse interface.",
+            "badusb trackpad_start",
+            listOf(CommandPreset("Trackpad on", "badusb trackpad_start"))))
+        add(Command("badusb trackpad_stop", Category.BADUSB, "Tear down the HID mouse interface.",
+            "badusb trackpad_stop",
+            listOf(CommandPreset("Trackpad off", "badusb trackpad_stop"))))
+        add(Command("badusb trackpad_move", Category.BADUSB, "Relative mouse move (signed int8 deltas).",
+            "badusb trackpad_move <dx> <dy>",
+            listOf(
+                CommandPreset("Right 10", "badusb trackpad_move 10 0"),
+                CommandPreset("Down 10", "badusb trackpad_move 0 10"),
+            )))
+        add(Command("badusb trackpad_button", Category.BADUSB, "Set mouse button bitmask: 1=left, 2=right, 4=middle.",
+            "badusb trackpad_button <mask>",
+            listOf(
+                CommandPreset("Left click", "badusb trackpad_button 1"),
+                CommandPreset("Right click", "badusb trackpad_button 2"),
+                CommandPreset("Release", "badusb trackpad_button 0"),
+            )))
+        add(Command("badusb trackpad_wheel", Category.BADUSB, "Scroll wheel delta (signed int8).",
+            "badusb trackpad_wheel <delta>",
+            listOf(
+                CommandPreset("Scroll up", "badusb trackpad_wheel 5"),
+                CommandPreset("Scroll down", "badusb trackpad_wheel -5"),
+            )))
+        add(Command("badusb set_vid", Category.BADUSB, "Spoof the USB Vendor ID (hex, takes effect on next session).",
+            "badusb set_vid <hex>",
+            listOf(
+                CommandPreset("Logitech 046D", "badusb set_vid 046D"),
+                CommandPreset("Microsoft 045E", "badusb set_vid 045E"),
+            )))
+        add(Command("badusb set_pid", Category.BADUSB, "Spoof the USB Product ID (hex).",
+            "badusb set_pid <hex>",
+            listOf(CommandPreset("Logitech kbd C31C", "badusb set_pid C31C"))))
+        add(Command("badusb set_mfr", Category.BADUSB, "Spoof the Manufacturer string.",
+            "badusb set_mfr <text>",
+            listOf(CommandPreset("Logitech", "badusb set_mfr Logitech"))))
+        add(Command("badusb set_prod", Category.BADUSB, "Spoof the Product string.",
+            "badusb set_prod <text>",
+            listOf(CommandPreset("USB Keyboard", "badusb set_prod USB Keyboard"))))
+        add(Command("badusb set_rand", Category.BADUSB, "Randomize VID/PID/strings on each run (1=on, 0=off).",
+            "badusb set_rand <0|1>",
+            listOf(
+                CommandPreset("Randomize on", "badusb set_rand 1"),
+                CommandPreset("Randomize off", "badusb set_rand 0"),
+            )))
+        add(Command("badusb set_layout", Category.BADUSB, "Keyboard layout: 0=US, 1=UK, 2=DE, 3=FR, 4=ES.",
+            "badusb set_layout <0-4>",
+            listOf(
+                CommandPreset("US layout", "badusb set_layout 0"),
+                CommandPreset("UK layout", "badusb set_layout 1"),
+                CommandPreset("DE layout", "badusb set_layout 2"),
+            )))
 
         // ─── Shell / System ──────────────────────────────────────────────────
         add(Command("help", Category.SHELL, "Display help.",
