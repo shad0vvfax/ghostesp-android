@@ -2,52 +2,79 @@
 
 [![Build debug APK](https://github.com/shad0vvfax/ghostesp-android/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/shad0vvfax/ghostesp-android/actions/workflows/build.yml)
 
-Android companion app for an **ESP32‑S3 running [GhostESP](https://github.com/Spooks4576/Ghost_ESP) firmware**. Connects over **USB OTG serial** and exposes GhostESP's entire console command set behind a touch‑friendly Material 3 UI with a scrolling terminal.
-
-## Status
-
-Early scaffold — v0.1.0. Builds, connects, sends commands and prints the device's output. The full command catalog is wired in, searchable and categorized; many commands have ready-to-send presets, and every one is editable before sending so uncommon flags remain available.
+Android companion app for an **ESP32‑S3 / C5 / C6 running [GhostESP](https://github.com/shad0vvfax/ghostesp) firmware** (fork of [Spooks4576/Ghost_ESP](https://github.com/Spooks4576/Ghost_ESP) built for the Lonely Binary S3 Gold). Connects over **USB OTG serial** and exposes GhostESP's entire console command set behind a touch‑friendly Material 3 UI with a scrolling terminal, live detectors, BadUSB controls and wardrive mapping.
 
 ## Features
 
-- USB OTG CDC/ACM serial (CP210x, CH34x, FTDI, Prolific, and the ESP32‑S3's native USB‑CDC).
-- Baud rate 115200 by default.
-- Five nav tabs — Wi-Fi, BLE, Wardrive, Portal, Shell (Shell has a segmented switch between Commands and Terminal):
-  - **Wi‑Fi** — one‑tap scan → select → attack. Runs `scanap` / `scansta`, parses `list -a` / `list -s` output into rows showing SSID, BSSID, RSSI bars, channel and security. Multi‑select APs, pick one station, then tap Deauth / Handshake + Deauth / Probe flood / Auth flood / Channel switch / EAPOL logoff / Bad msg / SAE flood. The app sends `select -a <csv>` followed by the matching `attack -x` for you. `trackap` / `tracksta` chain from the current selection too.
-  - **BLE** — sub-modes for **Advertisers** (`blescan -adv` / `listadv`), **AirTags** (`blescan -a` / `list -airtags`), **Detected** (`bledetect` / `bledetect -l`), and **Flippers** (`blescan -f`). Each row shows name, MAC, RSSI bars, vendor and kind tag. From Detected you can **Follow** (`bledetect -t <idx>`) or **Spoof** (`bledetect -sp <idx>`, with a confirm dialog). A **BLE spam** panel at the bottom starts Apple / MS Swift Pair / Samsung / Google Fast Pair / random cycle, with an optional custom name (≤ 20 chars) and a rename shortcut while a spam is live.
-  - **Live RSSI tracking** — whenever `trackap`, `tracksta` or `bledetect -t` is running, a banner pins to the top of the matching tab showing the current dBm, a rolling sparkline (last ~240 samples, with faint guide lines at −50 / −70 / −85), and min / avg / max over the recent window. Walk toward or away from a target and watch the line move.
-  - **Wardrive** — fires `wdstream start -wifi -ble -i 1000` and polls `gpsinfo -s` on a 2 s loop while active. Parses incoming lines into a GPS fix + de-duplicated observations keyed by MAC. A Canvas scatter plot shows the trail (grey polyline), observations coloured by RSSI (green strong → red weak; circles for Wi-Fi, squares for BLE), and the current fix (blue ring). Exports to a Wigle-style CSV via Android's file picker, and "Open in Maps" fires a `geo:` intent with the current fix (or the strongest observation if no fix yet).
-  - **Portal** — Evil Portal manager. Pick a source: **SD file** (`listportals` → tap-to-pick), **Default** (firmware's embedded page), or **Custom HTML** (built-in editor with presets for sign-in / Wi-Fi reconnect / firmware update / blank; `Load into buffer` pushes the HTML through `evilportal -c sethtmlstr` + `[HTML/BEGIN]` / `[HTML/CLOSE]` markers). AP SSID + optional PSK fields feed `startportal`. Status header shows `Portal: live` and whether a buffered HTML is ready. Stop with the `stopportal` button.
-  - **Commands** — searchable catalog across categories (Wi‑Fi, BLE, Chameleon Ultra, Communication, SD Card, LED & RGB, GPS, Evil Portal, Printer / Cast, Capture, Beacon Spam, Attacks, Network Scanners, Shell / System, Misc). Tap a command to see description, usage, presets, and an editable command line; tap **Send** to run it.
-  - **Terminal** — monospace scroll‑back of everything the board prints, plus a manual command input and history.
-- Auto‑open on USB attach: an intent filter launches the app when a known USB‑serial VID is plugged in.
+### Connection
+
+- **USB‑OTG serial** with a three‑tier driver resolver — default `usb-serial-for-android` probe table, custom overlay for modern WCH CH34x PIDs (0x55D3..0x55DB) and SiLabs CP21xx revisions, then a `CdcAcmSerialDriver.probe()` rescue for anything enumerating as generic USB‑CDC class 2/2. Covers CP210x, CH340 / CH341 / CH343 / CH9102F, FTDI, Prolific, and the ESP32‑S3/C3/C5/C6 **native USB‑CDC‑JTAG** (VID 0x303A).
+- Auto‑open on USB attach — the manifest filter covers every bridge VID above plus a CDC‑ACM catch‑all so unknown-revision bridges still route to the app.
+- **Baud‑rate picker** in the Terminal header (9600, 19200, 38400, 57600, 74880, 115200, 230400, 460800, 921600, 1500000). Changes re‑apply to the open port live — no reconnect needed.
+- **Status subtitle in the top bar** turns red on Disconnected / Error, and shows the detected chip (ESP32‑S3 / C5 / C6) + USB product name once connected. No per‑tab banners.
+
+### Five bottom‑nav tabs
+
+- **Wi‑Fi** — sub‑modes for **Access points**, **Stations**, and **Detectors**.
+  - Scan → multi‑select → attack flow. `scanap` / `scansta` / `list -a` / `list -s` parse into rows with SSID, BSSID, RSSI bars, channel, security.
+  - Attack chips run Deauth / Handshake + Deauth / Channel switch / EAPOL logoff / Probe flood / Bad msg / Auth flood / SAE flood (sends `select -a <csv>` + `attack -x` for you). A prominent **Stop all attacks** chip (error‑container styled) kills every wifi‑attack family at once via `stopdeauth`.
+  - `trackap` / `tracksta` chain from the current selection.
+  - **Detectors** sub‑mode: live `flockscan` and `pineap` parsing with per‑device rows and signal history.
+- **BLE** — sub‑modes for **Advertisers** (`blescan -adv` / `listadv`), **AirTags** (`blescan -a` / `list -airtags`), **Detected** (`bledetect` / `bledetect -l`), **Flippers** (`blescan -f`). Each row shows name, MAC, RSSI bars, vendor and kind tag. From Detected: **Follow** (`bledetect -t`) or **Spoof** (`bledetect -sp`, with confirm dialog). **BLE spam** panel starts Apple / MS Swift Pair / Samsung / Google Fast Pair / random cycle with an optional custom name (≤ 20 chars) and inline rename while live; always‑visible **Stop spam** destructive chip ends it.
+- **Wardrive** — `wdstream start -wifi -ble -i 1000` with a `gpsinfo -s` poll every 2 s. Parses lines into a GPS fix + de‑duplicated observations keyed by MAC. **Collapsible Canvas map** (Small 180 dp / Big 380 dp / Hidden cycle) — trail polyline, observations colored green→red by RSSI (circles Wi‑Fi, squares BLE), current fix as a blue ring. **Export CSV** via SAF (Wigle format). **Open in Maps** fires a `geo:` intent with the current fix or the strongest observation.
+- **Portal** — Evil Portal manager with pickable source: **SD file** (`listportals`), **Default** (embedded), or **Custom HTML** (editor with presets for sign‑in / Wi‑Fi reconnect / firmware update / blank; `Load into buffer` streams through `evilportal -c sethtmlstr` + `[HTML/BEGIN]/[HTML/CLOSE]` markers). AP SSID + optional PSK feed `startportal`. **Start portal** / **Stop** live above the divider; a **Karma lure** card below spams every listed SSID so a victim auto‑joins and the card auto‑launches the captive portal for whichever SSID it spoofed. "Seed from probes" fills the SSID list by listening for probe requests via `listenprobes`.
+- **Shell** — three sub‑tabs plus a **Flash** button in the header.
+  - **Cmds** — searchable catalog across 16 categories (Wi‑Fi, BLE, Chameleon Ultra, Communication, SD Card, LED & RGB, GPS, Evil Portal, Printer / Cast, Capture, Beacon Spam, Attacks, Network Scanners, **BadUSB (HID)**, Shell / System, Misc). Tap a command for description, usage, presets, editable command line; sending auto‑jumps to Terminal.
+  - **Terminal** — monospace scroll‑back of everything the board prints, baud‑rate picker, **Export** (SAF), **Clear**, selectable text per line (`SelectionContainer`), sticky‑bottom scroll, high‑rate log coalescing (16 ms publisher + stable `LogEntry` ids) so ingest stays smooth past the 2000‑line cap.
+  - **BadUSB** — companion for the firmware's `badusb` command family (CONFIG_HAS_BADUSB=y, S3 only). Cards for:
+    - **DuckyScripts on SD** — Refresh pulls `badusb list` from `/mnt/ghostesp/badusb/`, per‑row Run, Run builtin, Stop.
+    - **Type text** — ad‑hoc `badusb type` keystrokes.
+    - **Mouse jiggler** — single Switch for `jiggle_start/stop`.
+    - **Trackpad (HID mouse)** — enable toggle, drag surface via `pointerInput` → `trackpad_move` deltas, Left/Right click, Scroll up/down.
+    - **USB device identity** — VID / PID / MFR / Product spoofing (Logitech defaults), Randomize toggle, US/UK/DE/FR/ES layout chips; Apply only sends fields you changed.
+    - **Red banner** when connected via VID 0x303A (native USB‑JTAG) — BadUSB tears down that comms channel, so the banner tells you to replug via the CH340K UART bridge port first.
+
+### Live RSSI tracking
+
+Whenever `trackap`, `tracksta` or `bledetect -t` is running, a banner pins to the top of the matching tab showing current dBm, a rolling sparkline (~240 samples with guide lines at −50 / −70 / −85), and min / avg / max over the window. Walk toward or away from a target and watch the line move.
+
+## Flashing firmware from the app
+
+The **Flash** button in the Shell tab opens a sheet that:
+
+1. Pulls the latest firmware artifact from the [GhostESP fork](https://github.com/shad0vvfax/ghostesp) actions,
+2. Verifies MD5 against the pinned manifest for your board,
+3. Flashes via the ESP Serial Flasher (over the same USB connection, no desktop tools).
+
+Lonely Binary S3 Gold target: branch **`lonely-binary-s3-gold`**, workflow `lonely_binary.yml`.
 
 ## Build
 
-Requires Android Studio Ladybug or newer (AGP 8.6+). First‑time project sync pulls dependencies from Maven Central and `jitpack.io` (for `usb-serial-for-android`); make sure `jitpack.io` is reachable on your build machine.
+Requires Android Studio Ladybug or newer (AGP 8.6+). First‑time project sync pulls dependencies from Maven Central and `jitpack.io` (for `usb-serial-for-android`).
 
 ```bash
 ./gradlew :app:assembleDebug
 ```
 
-The APK is written to `app/build/outputs/apk/debug/`. Install with `adb install` or sideload to your phone.
-
-GitHub Actions also builds a debug APK on every push to `main` and on manual dispatch — see the **Actions** tab, open the latest **Build debug APK** run, and download the `ghostesp-debug-apk` artifact.
+APK lands in `app/build/outputs/apk/debug/`. Install with `adb install` or sideload. GitHub Actions also builds a debug APK on every push to `main` — see the **Actions** tab → latest **Build debug APK** run → `ghostesp-debug-apk` artifact.
 
 ## Hardware notes
 
-- USB‑C phone with USB‑OTG host mode (most modern Android phones).
-- A USB‑C to USB‑C or USB‑C to micro‑USB cable, depending on your dev board.
-- On first connect Android asks whether to allow this app to access the USB device — approve.
-- The ESP32‑S3's **native USB‑CDC** is already supported via the `cdc-acm` driver; the included VID list also covers common external USB‑UART bridges found on dev boards.
+- USB‑C phone with USB‑OTG host mode (most modern Androids).
+- Appropriate cable for your board — USB‑C to USB‑C for dual‑USB‑C dev boards, USB‑C to micro‑USB for older ones.
+- **Dual‑port boards** (e.g. Lonely Binary S3 Gold):
+  - **Right / native USB** (VID 0x303A) — the normal path. Baud‑rate agnostic. Our firmware mirrors console output here via `CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y`.
+  - **Left / UART bridge** (CH340K at VID 0x1A86 PID 0x7522) — needed when BadUSB takes the native USB peripheral for HID. 115200 baud.
+- First connect: Android asks to allow this app to access the USB device — approve.
 
 ## Legal / ethics
 
-Many of GhostESP's features (deauth, beacon spam, BLE spam, portals, karma, DHCP starvation, SAE flood) are illegal to use against networks or devices you do not own or have explicit permission to test. This app is a convenience interface; it does not change what the firmware will do. **Use only on your own hardware and networks, or in an authorized lab environment.**
+Many of GhostESP's features (deauth, beacon spam, BLE spam, Evil Portal, karma, DHCP starvation, SAE flood, BadUSB HID injection) are illegal to use against networks, devices or people you do not own or have explicit written permission to test. This app is a convenience interface; it does not change what the firmware will do. **Use only on your own hardware and networks, or in an authorized lab environment.**
 
 ## Roadmap
-- GPS map for `blewardriving` / `startwd`.
+
 - Wireshark PCAP streaming (`capture -wireshark`) over USB to a desktop companion.
 - Optional Wi‑Fi (HTTP) transport for GhostNet AP mode.
-- GPS / wardriving CSV export via Android SAF.
-- BLE GhostLink bridge control.
+- BLE GhostLink bridge control (pair an S3 to a C5/C6 for HID over BLE).
+- ANSI color interpretation in Terminal (warnings yellow, errors red like a real tty).
+- 5 GHz channel presets in Wardrive once C5 is in hand.
