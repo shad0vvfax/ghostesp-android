@@ -40,16 +40,18 @@ Whenever `trackap`, `tracksta` or `bledetect -t` is running, a banner pins to th
 
 ## Flashing firmware from the app
 
-The **Flash** button in the Shell tab opens a sheet that lets you pick a firmware file from device storage and write it over the same USB connection — no desktop `esptool` needed.
+The **Flash** button in the Shell tab opens a sheet that writes firmware over the same USB connection — no desktop `esptool` needed. Two modes:
 
-Accepted inputs:
+**Simple flash** — pick one file and write it at offset `0x0`. Use this for a pre‑merged image.
 
-- `.bin` — a merged firmware image, written to flash at offset `0x0`.
-- `.zip` — an archive containing a merged `.bin`; the app extracts it automatically.
+- `.bin` — a merged firmware image.
+- `.zip` — an archive containing a merged `.bin`; extracted automatically.
 
-The board is reset into ROM download mode automatically; keep the USB cable connected until the sheet reports done. Works with any properly‑merged ESP32 firmware, not just GhostESP — bring your own `merged.bin` from your preferred build pipeline.
+**Advanced flash** — tap **Advanced** to queue multiple `.bin` files at individual offsets in a single ROM session. For a typical ESP32‑S3 build that's `bootloader.bin @ 0x0`, `partition-table.bin @ 0x8000`, `app.bin @ 0x10000`; adjust for your target. Offsets are hex, editable per entry, and the dialog pre‑fills a sensible next‑offset after each Add image. Use this when your build pipeline emits separate artifacts instead of a merged image, or when you want to update just one region.
 
-For GhostESP builds targeting the Lonely Binary S3 Gold, grab the latest artifact from this fork's [Actions tab](https://github.com/shad0vvfax/ghostesp/actions/workflows/lonely_binary.yml) (`lonely_binary.yml` workflow, `lonely-binary-s3-gold` branch), then point the Flash sheet at the downloaded `.zip`.
+In both modes the board is reset into ROM download mode automatically; keep the USB cable connected until the sheet reports done. Works with any properly‑configured ESP32 firmware, not just GhostESP — bring your own bins from your preferred build pipeline.
+
+For GhostESP builds targeting the Lonely Binary S3 Gold, grab the latest artifact from this fork's [Actions tab](https://github.com/shad0vvfax/ghostesp/actions/workflows/lonely_binary.yml) (`lonely_binary.yml` workflow, `lonely-binary-s3-gold` branch), then point the Flash sheet at the downloaded `.zip` (simple mode).
 
 ## Build
 
