@@ -10,6 +10,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import com.hoho.android.usbserial.driver.CdcAcmSerialDriver
 import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
 import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
@@ -126,18 +127,46 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
 
     fun listDevices(): List<UsbSerialDriver> {
         val known = serialProber.findAllDrivers(usbManager).toMutableList()
-        // Sweep for any attached USB device that enumerates as CDC-ACM but
-        // isn't in either probe table (modern WCH/CP210x revisions,
-        // generic CDC bridges). Add a raw CdcAcmSerialDriver so the manual
-        // Connect button can pick them up.
         val knownDevices = known.map { it.device }.toSet()
+        // Second pass: force a driver onto any attached USB device the
+        // probe tables missed. Modern WCH/CP210x revisions and vendor-
+        // specific-class bridges won't match a table entry *or* satisfy
+        // CdcAcmSerialDriver.probe(), but they'll still open if we attach
+        // the right driver class by VID. We try three attachers in order
+        // and keep the first that opens cleanly:
+        //   1. VID 0x1A86 or 0x4348 -> Ch34xSerialDriver (any WCH chip)
+        //   2. VID 0x10C4 -> Cp21xxSerialDriver (any SiLabs chip)
+        //   3. anything -> CdcAcmSerialDriver if probe() accepts
         for (device in usbManager.deviceList.values) {
             if (device in knownDevices) continue
-            if (runCatching { CdcAcmSerialDriver.probe(device) }.getOrDefault(false)) {
-                known += CdcAcmSerialDriver(device)
-            }
+            val forced = buildForcedDriver(device)
+            if (forced != null) known += forced
         }
         return known
+    }
+
+    private fun buildForcedDriver(device: UsbDevice): UsbSerialDriver? {
+        val vid = device.vendorId
+        when (vid) {
+            0x1A86, 0x4348 -> runCatching { Ch34xSerialDriver(device) }.getOrNull()
+                ?.let { return it }
+            0x10C4 -> runCatching { Cp21xxSerialDriver(device) }.getOrNull()
+                ?.let { return it }
+        }
+        return runCatching {
+            if (CdcAcmSerialDriver.probe(device)) CdcAcmSerialDriver(device) else null
+        }.getOrNull()
+    }
+
+    private fun describeAttachedDevices(): String {
+        val devices = usbManager.deviceList.values
+        if (devices.isEmpty()) return "none"
+        return devices.joinToString(", ") { d ->
+            "VID=0x%04X PID=0x%04X %s".format(
+                d.vendorId, d.productId,
+                runCatching { d.productName }.getOrNull().orEmpty(),
+            ).trim()
+        }
     }
 
     // Serialise connect() so the manifest USB_DEVICE_ATTACHED path and the
@@ -152,7 +181,8 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
                 _state.value != ConnectionState.Error) return
             val drivers = listDevices()
             val driver = drivers.firstOrNull() ?: run {
-                emitError("No USB-serial device found. Plug in your GhostESP board.")
+                val attached = describeAttachedDevices()
+                emitError("No USB-serial driver matched. Attached: $attached")
                 return
             }
             // Flip state inside the lock so a concurrent caller sees us
