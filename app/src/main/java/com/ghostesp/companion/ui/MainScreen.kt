@@ -51,9 +51,15 @@ fun MainScreen(vm: GhostViewModel) {
                 title = {
                     Column {
                         Text("GhostESP")
+                        val subtitleColor = when (state) {
+                            ConnectionState.Disconnected, ConnectionState.Error ->
+                                MaterialTheme.colorScheme.error
+                            else -> Color.Unspecified
+                        }
                         Text(
                             text = statusLine(state, detectedChip?.displayName ?: device?.productName),
                             style = MaterialTheme.typography.labelSmall,
+                            color = subtitleColor,
                         )
                     }
                 },

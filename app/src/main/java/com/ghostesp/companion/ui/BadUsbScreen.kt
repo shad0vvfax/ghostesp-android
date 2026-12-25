@@ -62,14 +62,7 @@ fun BadUsbScreen(vm: GhostViewModel, padding: PaddingValues) {
         modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state != ConnectionState.Connected) {
-            Text(
-                "Not connected. Plug in the UART bridge port and tap Connect.",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        } else if (device?.vendorId == 0x303A) {
+        if (state == ConnectionState.Connected && device?.vendorId == 0x303A) {
             // Native USB-serial-JTAG VID. Starting BadUSB on this port
             // will tear down serial comms because TinyUSB takes the USB
             // peripheral for HID.

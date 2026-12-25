@@ -88,10 +88,6 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
             ) { Text("Detectors") }
         }
 
-        if (state != ConnectionState.Connected) {
-            DisconnectedNotice()
-        }
-
         TrackingBanner(
             vm = vm,
             accept = setOf(TrackingKind.WifiAp, TrackingKind.WifiStation),
@@ -372,20 +368,6 @@ private fun EmptyState(text: String) {
         contentAlignment = Alignment.Center,
     ) {
         Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun DisconnectedNotice() {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = "Not connected. Plug in the board and tap Connect.",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
-        )
     }
 }
 

@@ -86,14 +86,6 @@ fun PortalScreen(vm: GhostViewModel, padding: PaddingValues) {
     Column(
         modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(scroll),
     ) {
-        if (state != ConnectionState.Connected) {
-            Text(
-                text = "Not connected. Plug in the board and tap Connect.",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
 
         StatusHeader(running = running, hasBuffer = hasBuffer, uploading = uploading)
 

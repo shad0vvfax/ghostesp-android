@@ -87,15 +87,6 @@ fun BleScreen(vm: GhostViewModel, padding: PaddingValues) {
             }
         }
 
-        if (state != ConnectionState.Connected) {
-            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                Text(
-                    text = "Not connected. Plug in the board and tap Connect.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-        }
 
         TrackingBanner(vm = vm, accept = setOf(TrackingKind.Ble))
 

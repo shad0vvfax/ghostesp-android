@@ -127,14 +127,6 @@ fun WardriveScreen(vm: GhostViewModel, padding: PaddingValues) {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-        if (state != ConnectionState.Connected) {
-            Text(
-                text = "Not connected. Plug in the board and tap Connect.",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-            )
-        }
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
