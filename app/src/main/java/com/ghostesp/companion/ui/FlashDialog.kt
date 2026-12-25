@@ -229,8 +229,8 @@ private fun FlashBody(state: FlashState) {
                 Text("Pick a firmware file to flash:", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "• `.bin` — written to flash at offset 0x0 (use `merged.bin` from a CI build).\n" +
-                        "• `.zip` — a CI artifact; the app extracts `merged.bin` from it.\n\n" +
+                    "• `.bin` — a merged firmware image, written to flash at offset 0x0.\n" +
+                        "• `.zip` — an archive containing a merged firmware `.bin`; the app extracts it automatically.\n\n" +
                         "The board is reset into ROM download mode automatically. Keep the USB cable connected until flashing finishes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -40,13 +40,16 @@ Whenever `trackap`, `tracksta` or `bledetect -t` is running, a banner pins to th
 
 ## Flashing firmware from the app
 
-The **Flash** button in the Shell tab opens a sheet that:
+The **Flash** button in the Shell tab opens a sheet that lets you pick a firmware file from device storage and write it over the same USB connection — no desktop `esptool` needed.
 
-1. Pulls the latest firmware artifact from the [GhostESP fork](https://github.com/shad0vvfax/ghostesp) actions,
-2. Verifies MD5 against the pinned manifest for your board,
-3. Flashes via the ESP Serial Flasher (over the same USB connection, no desktop tools).
+Accepted inputs:
 
-Lonely Binary S3 Gold target: branch **`lonely-binary-s3-gold`**, workflow `lonely_binary.yml`.
+- `.bin` — a merged firmware image, written to flash at offset `0x0`.
+- `.zip` — an archive containing a merged `.bin`; the app extracts it automatically.
+
+The board is reset into ROM download mode automatically; keep the USB cable connected until the sheet reports done. Works with any properly‑merged ESP32 firmware, not just GhostESP — bring your own `merged.bin` from your preferred build pipeline.
+
+For GhostESP builds targeting the Lonely Binary S3 Gold, grab the latest artifact from this fork's [Actions tab](https://github.com/shad0vvfax/ghostesp/actions/workflows/lonely_binary.yml) (`lonely_binary.yml` workflow, `lonely-binary-s3-gold` branch), then point the Flash sheet at the downloaded `.zip`.
 
 ## Build
 
