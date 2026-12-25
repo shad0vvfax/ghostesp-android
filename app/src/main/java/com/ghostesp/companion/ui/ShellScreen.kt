@@ -40,19 +40,25 @@ fun ShellScreen(vm: GhostViewModel, padding: PaddingValues) {
                 SegmentedButton(
                     selected = tab == 0,
                     onClick = { tab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                 ) { Text("Commands") }
                 SegmentedButton(
                     selected = tab == 1,
                     onClick = { tab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                 ) { Text("Terminal") }
+                SegmentedButton(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                ) { Text("BadUSB") }
             }
             OutlinedButton(onClick = { showFlash = true }) { Text("Flash") }
         }
         when (tab) {
             0 -> CommandsScreen(vm, PaddingValues(0.dp), onSent = { tab = 1 })
             1 -> TerminalScreen(vm, PaddingValues(0.dp))
+            2 -> BadUsbScreen(vm, PaddingValues(0.dp))
         }
     }
 

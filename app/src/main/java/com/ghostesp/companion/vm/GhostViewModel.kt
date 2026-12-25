@@ -54,7 +54,7 @@ private const val MAX_LINES = 2000
 private const val MAX_RSSI_SAMPLES = 240
 private const val MAX_TRAIL_POINTS = 2000
 
-enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList, FlockList }
+enum class ParseMode { None, Aps, Stations, BleAdv, BleAirtags, BleDetect, BleFlippers, BleGatt, PortalList, FlockList, BadusbList }
 
 /** One line of terminal output with a monotonic id so LazyColumn can key stably across drops. */
 data class LogEntry(val id: Long, val text: String)
@@ -470,6 +470,76 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             t.startsWith("Karma: start failed") || t.startsWith("Karma: set_mode failed") ||
                 t.startsWith("Karma: set_config failed") -> _karmaStatus.value = t
         }
+    }
+
+    // ── BadUSB (DuckyScript + HID keyboard/mouse) ─────────────────────────
+    //
+    // When BadUSB is active on the Lonely Binary S3 Gold, TinyUSB takes the
+    // native USB-OTG peripheral for HID + MSC and the console moves to the
+    // CH343 bridge port. The companion app has to be connected via the
+    // bridge for serial comms to survive -- so we surface that as a
+    // prominent warning in the UI rather than trying to detect the port
+    // type automatically.
+    private val _badusbScripts = MutableStateFlow<List<String>>(emptyList())
+    val badusbScripts: StateFlow<List<String>> = _badusbScripts.asStateFlow()
+    private val _badusbRunning = MutableStateFlow(false)
+    val badusbRunning: StateFlow<Boolean> = _badusbRunning.asStateFlow()
+    private val _badusbJiggler = MutableStateFlow(false)
+    val badusbJiggler: StateFlow<Boolean> = _badusbJiggler.asStateFlow()
+    private val _badusbKeyboard = MutableStateFlow(false)
+    val badusbKeyboard: StateFlow<Boolean> = _badusbKeyboard.asStateFlow()
+    private val _badusbTrackpad = MutableStateFlow(false)
+    val badusbTrackpad: StateFlow<Boolean> = _badusbTrackpad.asStateFlow()
+
+    fun refreshBadusbScripts() = startListing(ParseMode.BadusbList) {
+        badusbStaging.clear()
+        _badusbScripts.value = emptyList()
+        send("badusb list")
+    }
+    fun runBadusbScript(name: String) {
+        if (name.isBlank()) return
+        _badusbRunning.value = true
+        send("badusb run $name")
+    }
+    fun runBadusbBuiltin() {
+        _badusbRunning.value = true
+        send("badusb run builtin")
+    }
+    fun stopBadusb() {
+        send("badusb stop")
+        _badusbRunning.value = false
+    }
+    fun typeBadusbText(text: String) {
+        if (text.isEmpty()) return
+        send("badusb type $text")
+    }
+    fun startBadusbJiggler() { _badusbJiggler.value = true; send("badusb jiggle_start") }
+    fun stopBadusbJiggler() { send("badusb jiggle_stop"); _badusbJiggler.value = false }
+    fun startBadusbKeyboard() { _badusbKeyboard.value = true; send("badusb keyboard_start") }
+    fun stopBadusbKeyboard() { send("badusb keyboard_stop"); _badusbKeyboard.value = false }
+    fun startBadusbTrackpad() { _badusbTrackpad.value = true; send("badusb trackpad_start") }
+    fun stopBadusbTrackpad() { send("badusb trackpad_stop"); _badusbTrackpad.value = false }
+    fun badusbMouseMove(dx: Int, dy: Int) {
+        send("badusb trackpad_move ${dx.coerceIn(-127, 127)} ${dy.coerceIn(-127, 127)}")
+    }
+    fun badusbMouseButton(mask: Int) { send("badusb trackpad_button ${mask and 0x7}") }
+    fun badusbMouseWheel(delta: Int) { send("badusb trackpad_wheel ${delta.coerceIn(-127, 127)}") }
+    fun badusbSetIdentity(vid: String?, pid: String?, mfr: String?, prod: String?, randomize: Boolean?) {
+        vid?.takeIf { it.isNotBlank() }?.let { send("badusb set_vid $it") }
+        pid?.takeIf { it.isNotBlank() }?.let { send("badusb set_pid $it") }
+        mfr?.takeIf { it.isNotBlank() }?.let { send("badusb set_mfr $it") }
+        prod?.takeIf { it.isNotBlank() }?.let { send("badusb set_prod $it") }
+        randomize?.let { send("badusb set_rand ${if (it) 1 else 0}") }
+    }
+    fun badusbSetLayout(layout: Int) { send("badusb set_layout $layout") }
+
+    private val badusbStaging = linkedSetOf<String>()
+    private fun feedBadusbList(line: String) {
+        // Firmware prints: "  [N] filename.txt"
+        val m = Regex("^\\s*\\[(\\d+)]\\s+(.+)$").find(line.trim()) ?: return
+        val name = m.groupValues[2].trim()
+        if (name.isEmpty()) return
+        if (badusbStaging.add(name)) _badusbScripts.value = badusbStaging.toList()
     }
 
     /**
@@ -1040,6 +1110,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             }
             ParseMode.FlockList -> {
                 for (line in newLines) feedFlockList(line)
+                armParseTimeout()
+            }
+            ParseMode.BadusbList -> {
+                for (line in newLines) feedBadusbList(line)
                 armParseTimeout()
             }
         }
