@@ -162,8 +162,6 @@ fun PortalScreen(vm: GhostViewModel, padding: PaddingValues) {
             )
         }
 
-        HorizontalDivider(modifier = Modifier.padding(top = 12.dp))
-
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -199,6 +197,8 @@ fun PortalScreen(vm: GhostViewModel, padding: PaddingValues) {
                 Text("Stop")
             }
         }
+
+        HorizontalDivider(modifier = Modifier.padding(top = 12.dp))
 
         // Karma lure — rogue-AP beacon spam that auto-hands to a captive
         // portal once a nearby device auto-joins a spoofed SSID.

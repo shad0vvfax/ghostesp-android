@@ -47,34 +47,11 @@ fun KarmaLureCard(vm: GhostViewModel) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Karma lure", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Beacons every listed SSID. If a phone nearby has one in its saved-networks list it auto-joins, and this card auto-launches a captive portal for whichever SSID it spoofed.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                if (active) {
-                    OutlinedButton(onClick = vm::stopKarma) {
-                        Icon(Icons.Default.Stop, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Stop")
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            val list = ssidText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                            vm.startKarma(list)
-                        },
-                        enabled = ssidText.isNotBlank() && !listening,
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Start")
-                    }
-                }
-            }
+            Text("Karma lure", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Beacons every listed SSID. If a phone nearby has one in its saved-networks list it auto-joins, and this card auto-launches a captive portal for whichever SSID it spoofed.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             OutlinedTextField(
                 value = ssidText,
                 onValueChange = { ssidText = it },
@@ -102,7 +79,7 @@ fun KarmaLureCard(vm: GhostViewModel) {
                     ) {
                         Icon(Icons.Default.Search, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
-                        Text("Seed from nearby probes (15s)")
+                        Text("Seed from probes (15s)")
                     }
                 }
                 if (probed.isNotEmpty()) {
@@ -122,6 +99,33 @@ fun KarmaLureCard(vm: GhostViewModel) {
             }
             status?.let {
                 Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+            // Bottom action row, same pattern as the portal Start/Stop above.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val list = ssidText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        vm.startKarma(list)
+                    },
+                    enabled = !active && ssidText.isNotBlank() && !listening,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Start karma")
+                }
+                OutlinedButton(
+                    onClick = vm::stopKarma,
+                    enabled = active,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
             }
         }
     }
