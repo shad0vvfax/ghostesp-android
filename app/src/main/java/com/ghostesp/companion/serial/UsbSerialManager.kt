@@ -8,6 +8,8 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
+import com.hoho.android.usbserial.driver.Ch34xSerialDriver
+import com.hoho.android.usbserial.driver.ProbeTable
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
@@ -106,8 +108,23 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
 
     var baudRate: Int = 115200
 
+    // The library's built-in default prober misses some common CH34x
+    // variants (CH343 on 0x55D5 / 0x55D8, CH9102F on 0x55D9) that modern
+    // ESP32 dev boards use for their USB-UART bridge. Our Lonely Binary
+    // S3 Gold's bridge is a CH343 — without this overlay probeDevice()
+    // returns null and connect() fails even though the USB_DEVICE_ATTACHED
+    // filter matched. Build a prober from the default table plus explicit
+    // WCH PIDs so every bridge variant we're likely to see resolves.
+    private val serialProber: UsbSerialProber by lazy {
+        val table = UsbSerialProber.getDefaultProbeTable()
+        intArrayOf(0x55D3, 0x55D4, 0x55D5, 0x55D7, 0x55D8, 0x55D9, 0x55DA, 0x55DB).forEach { pid ->
+            table.addProduct(0x1A86, pid, Ch34xSerialDriver::class.java)
+        }
+        UsbSerialProber(table)
+    }
+
     fun listDevices(): List<UsbSerialDriver> =
-        UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
+        serialProber.findAllDrivers(usbManager)
 
     // Serialise connect() so the manifest USB_DEVICE_ATTACHED path and the
     // runtime BroadcastReceiver can't both walk the state machine from
@@ -151,7 +168,7 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         synchronized(connectLock) {
             if (_state.value != ConnectionState.Disconnected &&
                 _state.value != ConnectionState.Error) return
-            val driver = UsbSerialProber.getDefaultProber().probeDevice(device)
+            val driver = serialProber.probeDevice(device)
                 ?: run {
                     // Not a known serial-class device; fall back to the
                     // generic lookup so we at least report a useful error.

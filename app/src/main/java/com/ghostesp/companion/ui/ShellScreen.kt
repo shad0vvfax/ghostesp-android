@@ -41,7 +41,7 @@ fun ShellScreen(vm: GhostViewModel, padding: PaddingValues) {
                     selected = tab == 0,
                     onClick = { tab = 0 },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                ) { Text("Commands") }
+                ) { Text("Cmds") }
                 SegmentedButton(
                     selected = tab == 1,
                     onClick = { tab = 1 },
