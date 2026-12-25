@@ -18,6 +18,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +86,7 @@ fun TerminalScreen(vm: GhostViewModel, padding: PaddingValues) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Serial log", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            BaudMenu(vm)
             TextButton(
                 onClick = {
                     val ts = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -163,6 +167,32 @@ private fun writeLogToUri(context: Context, uri: android.net.Uri, log: List<Stri
             out.bufferedWriter().use { w ->
                 for (line in log) { w.write(line); w.write("\n") }
             }
+        }
+    }
+}
+
+// Baud-rate picker exposed next to Export/Clear. Needed for the UART bridge
+// port on dual-port ESP32-S3 boards (e.g. Lonely Binary S3 Gold's CH340K
+// backup port) when 115200 produces gibberish. The native USB port (VID
+// 0x303A) ignores baud entirely, so the picker is still shown but has no
+// effect there.
+@Composable
+private fun BaudMenu(vm: GhostViewModel) {
+    val baud by vm.baud.collectAsState()
+    var expanded by remember { mutableStateOf(false) }
+    TextButton(onClick = { expanded = true }) {
+        Icon(Icons.Default.Speed, contentDescription = null)
+        Text(" $baud")
+    }
+    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        // Covers every baud ESP-IDF's console or an esptool reflash would
+        // pick, lowest to highest. 74880 is the ESP8266-era ROM boot-strap
+        // rate that still shows up on some S3 boards booting from strapping.
+        intArrayOf(9600, 19200, 38400, 57600, 74880, 115200, 230400, 460800, 921600, 1500000).forEach { rate ->
+            DropdownMenuItem(
+                text = { Text("$rate${if (rate == baud) "  ✓" else ""}") },
+                onClick = { vm.setBaud(rate); expanded = false },
+            )
         }
     }
 }

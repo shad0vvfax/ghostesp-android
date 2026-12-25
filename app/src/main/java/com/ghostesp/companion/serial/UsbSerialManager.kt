@@ -109,6 +109,14 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
     val incoming: SharedFlow<String> = _incoming.asSharedFlow()
 
     var baudRate: Int = 115200
+        set(value) {
+            field = value
+            // If a port is already open, re-apply framing immediately so the
+            // picker in Terminal takes effect without a reconnect.
+            runCatching {
+                port?.setParameters(value, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
+            }
+        }
 
     // The library's built-in default prober misses some common CH34x
     // variants (CH343 on 0x55D5 / 0x55D8, CH9102F on 0x55D9) that modern
