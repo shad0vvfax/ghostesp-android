@@ -77,9 +77,33 @@ object CommandCatalog {
                 CommandPreset("Auth flood", "attack -a"),
                 CommandPreset("SAE flood", "attack -s"),
             )))
-        add(Command("stopdeauth", Category.WIFI, "Stop deauth attack.",
+        add(Command("stopdeauth", Category.WIFI, "Stop deauth attack (legacy alias for stopreconnect).",
             "stopdeauth",
             listOf(CommandPreset("Stop deauth", "stopdeauth"))))
+        add(Command("reconnect", Category.WIFI, "Reconnect test: deauth/disassoc frames to test client reconnection; -hsd also records handshakes.",
+            "reconnect [-hsd]",
+            listOf(
+                CommandPreset("Reconnect test", "reconnect"),
+                CommandPreset("Handshake + reconnect", "reconnect -hsd"),
+            )))
+        add(Command("stopreconnect", Category.WIFI, "Stop reconnect and other running Wi-Fi tests.",
+            "stopreconnect",
+            listOf(CommandPreset("Stop", "stopreconnect"))))
+        add(Command("wifitest", Category.WIFI, "Wi-Fi test suite (new primary name; `attack` is the legacy alias).",
+            "wifitest -d|-hsd|-c|-e|-p|-b|-a|-s",
+            listOf(
+                CommandPreset("Reconnect", "wifitest -d"),
+                CommandPreset("Handshake + reconnect", "wifitest -hsd"),
+                CommandPreset("Channel switch", "wifitest -c"),
+                CommandPreset("EAPOL logoff", "wifitest -e"),
+                CommandPreset("Probe flood", "wifitest -p"),
+                CommandPreset("Bad msg", "wifitest -b"),
+                CommandPreset("Auth flood", "wifitest -a"),
+                CommandPreset("SAE flood (C5/C6)", "wifitest -s"),
+            )))
+        add(Command("forgetwifi", Category.WIFI, "Forget saved Wi-Fi credentials and disconnect.",
+            "forgetwifi",
+            listOf(CommandPreset("Forget", "forgetwifi"))))
         add(Command("wpa3check", Category.WIFI, "Passive WPA3/PMF/cipher check on selected AP, or summary table for all APs.",
             "wpa3check",
             listOf(CommandPreset("Run WPA3 check", "wpa3check"))))
@@ -325,6 +349,18 @@ object CommandCatalog {
         add(Command("sd_config", Category.SD, "Show current SD GPIO pin configuration.",
             "sd_config",
             listOf(CommandPreset("Config", "sd_config"))))
+        add(Command("sd write", Category.SD, "Create or overwrite a file with base64-encoded data.",
+            "sd write <path> <base64>",
+            listOf(CommandPreset("Help", "sd write"))))
+        add(Command("sd append", Category.SD, "Append base64-encoded data to a file.",
+            "sd append <path> <base64>",
+            listOf(CommandPreset("Help", "sd append"))))
+        add(Command("sd_pins_mmc", Category.SD, "Set GPIO pins for SDMMC mode.",
+            "sd_pins_mmc <clk> <cmd> <d0> <d1> <d2> <d3>",
+            listOf(CommandPreset("Help", "sd_pins_mmc"))))
+        add(Command("sd_pins_spi", Category.SD, "Set GPIO pins for SPI mode.",
+            "sd_pins_spi <cs> <clk> <miso> <mosi>",
+            listOf(CommandPreset("Help", "sd_pins_spi"))))
         add(Command("sd_save_config", Category.SD, "Save SD pin config to NVS.",
             "sd_save_config",
             listOf(CommandPreset("Save", "sd_save_config"))))
@@ -474,6 +510,12 @@ object CommandCatalog {
         add(Command("snmpprobe", Category.SCANNERS, "SNMP v1/v2c probing.",
             "snmpprobe | <IP> | subnet <a.b.c.> | walk <IP> [OID] | communities <c1,c2|file>",
             listOf(CommandPreset("Scan subnet", "snmpprobe"))))
+        add(Command("scanlocal", Category.SCANNERS, "Discover local hosts (ARP) and identify them via NetBIOS, mDNS, SSDP and ICMP.",
+            "scanlocal [stop]",
+            listOf(
+                CommandPreset("Scan", "scanlocal"),
+                CommandPreset("Stop", "scanlocal stop"),
+            )))
         add(Command("mdnssniff", Category.SCANNERS, "Passively sniff mDNS/LLMNR/SSDP/NetBIOS per host.",
             "mdnssniff <IP|all> | mdnssniff stop",
             listOf(
@@ -566,6 +608,59 @@ object CommandCatalog {
                 CommandPreset("Dump", "coredump dump"),
                 CommandPreset("Erase", "coredump erase"),
             )))
+        add(Command("echo", Category.SHELL, "Print text; supports \\n and \\t escapes.",
+            "echo <text>",
+            listOf(CommandPreset("Hello", "echo hello"))))
+        add(Command("whoami", Category.SHELL, "Show device identity.",
+            "whoami",
+            listOf(CommandPreset("Who", "whoami"))))
+        add(Command("hostname", Category.SHELL, "View or set the prompt hostname.",
+            "hostname [name]",
+            listOf(CommandPreset("Show", "hostname"))))
+        add(Command("banner", Category.SHELL, "Control the boot banner.",
+            "banner [on|off|status]",
+            listOf(
+                CommandPreset("Status", "banner status"),
+                CommandPreset("On", "banner on"),
+                CommandPreset("Off", "banner off"),
+            )))
+        add(Command("color", Category.SHELL, "Set USB prompt color (aliased as cli_color).",
+            "color [name|0-255|off]",
+            listOf(
+                CommandPreset("Off", "color off"),
+                CommandPreset("Cyan", "color cyan"),
+                CommandPreset("Magenta", "color magenta"),
+            )))
+        add(Command("alias", Category.SHELL, "Create a persistent command shortcut.",
+            "alias [name command]",
+            listOf(CommandPreset("List", "alias"))))
+        add(Command("unalias", Category.SHELL, "Remove command shortcut(s).",
+            "unalias <name|all>",
+            listOf(CommandPreset("Clear all", "unalias all"))))
+        add(Command("env", Category.SHELL, "View persistent shell variables.",
+            "env",
+            listOf(CommandPreset("List", "env"))))
+        add(Command("export", Category.SHELL, "Persist a shell variable.",
+            "export NAME=value",
+            listOf(CommandPreset("Help", "export"))))
+        add(Command("watch", Category.SHELL, "Repeat a command on an interval; `watch stop` ends it.",
+            "watch <seconds> <command> | watch stop",
+            listOf(
+                CommandPreset("Stop", "watch stop"),
+                CommandPreset("Every 5s status", "watch 5 status"),
+            )))
+        add(Command("tail", Category.SHELL, "Print the end of an SD file.",
+            "tail <file> [lines]",
+            listOf(CommandPreset("Help", "tail"))))
+        add(Command("grep", Category.SHELL, "Filter an SD file.",
+            "grep <pattern> <file>",
+            listOf(CommandPreset("Help", "grep"))))
+        add(Command("source", Category.SHELL, "Run CLI commands from an SD file.",
+            "source <file>",
+            listOf(CommandPreset("Help", "source"))))
+        add(Command("tee", Category.SHELL, "Append text to an SD file and echo it.",
+            "tee <file> <text>",
+            listOf(CommandPreset("Help", "tee"))))
 
         // ─── Misc ────────────────────────────────────────────────────────────
         add(Command("script", Category.MISC, "List/launch/stop GhostScripts on SD.",
@@ -593,6 +688,14 @@ object CommandCatalog {
             listOf(
                 CommandPreset("On", "statusbarclock on"),
                 CommandPreset("Off", "statusbarclock off"),
+            )))
+        add(Command("statusidle", Category.MISC, "Status-OLED idle animation picker.",
+            "statusidle [list|set <life|ghost|starfield|hud|matrix|ghosts|spiral|leaves|bouncing|0..8>]",
+            listOf(
+                CommandPreset("List", "statusidle list"),
+                CommandPreset("Life", "statusidle set life"),
+                CommandPreset("Ghosts", "statusidle set ghosts"),
+                CommandPreset("Matrix", "statusidle set matrix"),
             )))
         add(Command("webauth", Category.MISC, "Web authentication.",
             "webauth [on|off|toggle|status]",
