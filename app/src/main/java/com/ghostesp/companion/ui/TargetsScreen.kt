@@ -352,10 +352,24 @@ private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onS
                     label = { Text(atk.label) },
                 )
             }
-            FilterChip(
-                selected = false,
+            // Despite the firmware command's legacy name (`stopdeauth`),
+            // the handler kills every wifi-attack family -- deauth, HS+deauth,
+            // EAPOL, SAE flood, channel switch, GTK, probe/bad-msg/auth
+            // flood. Label matches that reality, and error-container styling
+            // keeps it visually distinct from the attack-launching chips.
+            AssistChip(
                 onClick = onStopDeauth,
-                label = { Text("stopdeauth") },
+                leadingIcon = {
+                    Icon(Icons.Default.Stop, contentDescription = null,
+                        modifier = Modifier.size(AssistChipDefaults.IconSize))
+                },
+                label = { Text("Stop all attacks") },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    leadingIconContentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                border = null,
             )
         }
     }

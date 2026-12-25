@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -357,8 +358,31 @@ private fun SpamPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("BLE spam", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
             active?.let {
-                AssistChip(onClick = onStop, label = { Text("Active: ${it.label} · Stop") })
+                Text(
+                    text = "Active: ${it.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(end = 6.dp),
+                )
             }
+            // Always visible so Stop is discoverable without checking state;
+            // enabled only when a spammer is actually running. Error-container
+            // styling matches the Wi-Fi "Stop all attacks" chip pattern.
+            AssistChip(
+                onClick = onStop,
+                enabled = active != null,
+                leadingIcon = {
+                    Icon(Icons.Default.Stop, contentDescription = null,
+                        modifier = Modifier.size(AssistChipDefaults.IconSize))
+                },
+                label = { Text("Stop spam") },
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    labelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    leadingIconContentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                border = null,
+            )
         }
         OutlinedTextField(
             value = name,
