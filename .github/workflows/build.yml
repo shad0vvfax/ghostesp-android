@@ -3,8 +3,23 @@ name: Build debug APK
 on:
   push:
     branches: [main]
+    # Skip APK rebuilds for documentation-only changes. The workflow still
+    # fires if any of these change AND a source file does in the same push
+    # (paths-ignore filters pushes, not individual files).
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.gitattributes'
+      - 'docs/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.gitattributes'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
