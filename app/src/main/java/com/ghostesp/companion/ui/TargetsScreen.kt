@@ -127,7 +127,7 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
             TextButton(onClick = { vm.stopScan() }) {
                 Icon(Icons.Default.Stop, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
-                Text("Stop")
+                Text("Stop", maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.weight(1f))
             if (parsing) {
@@ -213,7 +213,7 @@ private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
             TextButton(onClick = { vm.stopScan() }) {
                 Icon(Icons.Default.Stop, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
-                Text("Stop")
+                Text("Stop", maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.weight(1f))
             if (parsing) {
@@ -433,15 +433,19 @@ private fun ScanDurationButton(
 ) {
     var seconds by rememberSaveable { mutableIntStateOf(default) }
     var expanded by remember { mutableStateOf(false) }
+    // IconButton (not TextButton) keeps the chevron at 32.dp instead of the
+    // 48.dp min touch target a TextButton reserves. That ~16dp saving is what
+    // keeps the parent Row -- Scan + ▼ + list + Stop -- on one line on narrow
+    // phones instead of letting "Stop" text wrap character-per-line.
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = { onScan(seconds) }) {
             Icon(Icons.Default.Refresh, contentDescription = null)
             Spacer(Modifier.width(6.dp))
-            Text("Scan (${seconds}s)")
+            Text("Scan (${seconds}s)", maxLines = 1, softWrap = false)
         }
-        TextButton(
+        IconButton(
             onClick = { expanded = true },
-            contentPadding = PaddingValues(horizontal = 4.dp),
+            modifier = Modifier.size(32.dp),
         ) {
             Icon(Icons.Default.ArrowDropDown, contentDescription = "Change scan duration")
         }
