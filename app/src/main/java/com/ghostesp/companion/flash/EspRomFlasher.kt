@@ -47,6 +47,24 @@ class EspRomFlasher(
     var chip: ChipType? = null
         private set
 
+    // IMAGE_CHIP_ID from each target's esptool/targets/*.py. GET_SECURITY_INFO
+    // returns the chip_id field at response-data offset 12 (after 4 bytes
+    // of flags + 8 bytes of flash_crypt_cnt / key_purposes). This is how
+    // esptool identifies silicon that sets USES_MAGIC_VALUE = False (C5,
+    // some C6 revisions), where the magic register approach fails or
+    // returns an unlisted value. Kept in the class body (not the companion
+    // object) so the enum constants resolve cleanly -- forward references
+    // to sibling nested types from inside a companion initializer cascade
+    // into "unresolved reference" errors across the whole class.
+    private val chipIdMap: Map<Int, ChipType> = mapOf(
+        0 to ChipType.Esp32,
+        2 to ChipType.Esp32S2,
+        5 to ChipType.Esp32C3,
+        9 to ChipType.Esp32S3,
+        13 to ChipType.Esp32C6,
+        23 to ChipType.Esp32C5,
+    )
+
     companion object {
         // SLIP markers.
         private const val SLIP_END: Byte = 0xC0.toByte()
@@ -102,21 +120,6 @@ class EspRomFlasher(
         private val MAGIC_ESP32_C3 = intArrayOf(0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F)
         private val MAGIC_ESP32_C5 = intArrayOf(0x1101406F, 0x9AC1816F.toInt())
         private val MAGIC_ESP32_C6 = intArrayOf(0x2CE0806F)
-
-        // IMAGE_CHIP_ID from each target's esptool/targets/*.py. GET_SECURITY_INFO
-        // returns the chip_id field at response-data offset 12 (after 4 bytes
-        // of flags + 8 bytes of flash_crypt_cnt / key_purposes). This is how
-        // esptool identifies silicon that sets USES_MAGIC_VALUE = False (C5,
-        // some C6 revisions), where the magic register approach fails or
-        // returns an unlisted value.
-        private val CHIP_ID_MAP: Map<Int, ChipType> = mapOf(
-            0 to ChipType.Esp32,
-            2 to ChipType.Esp32S2,
-            5 to ChipType.Esp32C3,
-            9 to ChipType.Esp32S3,
-            13 to ChipType.Esp32C6,
-            23 to ChipType.Esp32C5,
-        )
 
         // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
         private const val FLASH_TOTAL_SIZE = 0x1000000 // 16 MB
@@ -424,7 +427,7 @@ class EspRomFlasher(
      */
     fun detectChip(): ChipType {
         lastDetectChipId = runCatching { getChipIdViaSecurityInfo() }.getOrDefault(-1)
-        val fromId = CHIP_ID_MAP[lastDetectChipId]
+        val fromId = chipIdMap[lastDetectChipId]
         if (fromId != null) { chip = fromId; return fromId }
 
         lastDetectMagic = runCatching { readReg(CHIP_DETECT_MAGIC_REG) }.getOrDefault(-1)
