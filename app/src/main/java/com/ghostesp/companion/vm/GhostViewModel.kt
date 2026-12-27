@@ -1797,11 +1797,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Reject anything that doesn't look like an ESP32 flash image before we
-     * send it to the ROM. The first byte of a bootloader or app image is
-     * always 0xE9 (ESP_IMAGE_HEADER_MAGIC); without this a user who picks
-     * a PDF or a text file would see the flash "succeed" (ROM blindly
-     * writes bytes) and the board would then boot the pre-flash firmware,
-     * which looks exactly like a no-op flash and wastes a debugging cycle.
+     * send it to the ROM. Every ESP32 bootloader starts with 0xE9
+     * (ESP_IMAGE_HEADER_MAGIC), but it sits at different flash offsets by
+     * chip:
+     *   - ESP32-S3 / C3 / C6 / H2 : bootloader at 0x0 -> merged.bin[0]
+     *   - ESP32 / S2              : bootloader at 0x1000 -> first 0x1000 of
+     *                               merged.bin is 0xFF padding
+     *   - ESP32-C5                : bootloader at 0x2000 -> first 0x2000 of
+     *                               merged.bin is 0xFF padding
+     * So we scan the three possible offsets for 0xE9. Writing those padding
+     * bytes to flash is fine -- they just land in flash regions nothing
+     * reads. Without this a valid C5 merged.bin got rejected with
+     * "first bytes: FF FF FF FF" because the padding is legitimate.
      */
     private fun validateEspImage(bytes: ByteArray, name: String) {
         if (bytes.size < 64 * 1024) {
@@ -1809,12 +1816,16 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 "File \"$name\" is only ${bytes.size} bytes -- too small to be a GhostESP image."
             )
         }
-        val magic = bytes[0].toInt() and 0xFF
-        if (magic != 0xE9) {
+        val bootloaderOffsets = intArrayOf(0x0, 0x1000, 0x2000)
+        val found = bootloaderOffsets.any { off ->
+            off < bytes.size && (bytes[off].toInt() and 0xFF) == 0xE9
+        }
+        if (!found) {
             val head = bytes.take(4).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
             throw IllegalArgumentException(
-                "File \"$name\" does not look like an ESP32 image (first bytes: $head). " +
-                    "Pick the merged.bin or the LonelyBinary_S3_Gold.zip from the CI artifact."
+                "File \"$name\" doesn't look like an ESP32 image (no bootloader magic at " +
+                    "offset 0x0, 0x1000 or 0x2000). Head: $head. Pick a merged.bin or the " +
+                    "full board.zip from the CI artifact."
             )
         }
     }
@@ -1845,7 +1856,11 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 entry = zip.nextEntry
             }
             throw IllegalArgumentException(
-                "Zip has no merged.bin (saw: ${seen.joinToString()}). Use the full LonelyBinary_S3_Gold artifact zip."
+                "Zip has no merged.bin (saw: ${seen.joinToString()}). Use the full " +
+                    "board .zip from the CI artifact (e.g. Waveshare_C5.zip or " +
+                    "LonelyBinary_S3_Gold.zip), not the GitHub Actions wrapper. " +
+                    "If you downloaded from the Actions UI, extract the outer " +
+                    "artifact-*.zip first and pick the inner .zip."
             )
         }
     }
