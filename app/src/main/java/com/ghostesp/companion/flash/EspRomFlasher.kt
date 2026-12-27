@@ -66,8 +66,10 @@ class EspRomFlasher(
         private const val CMD_SPI_SET_PARAMS: Byte = 0x0B
         private const val CMD_SPI_ATTACH: Byte = 0x0D
         private const val CMD_WRITE_REG: Byte = 0x09
+        private const val CMD_CHANGE_BAUDRATE: Byte = 0x0F
         private const val CMD_ERASE_FLASH: Byte = 0xD0.toByte()
         private const val CMD_SPI_FLASH_MD5: Byte = 0x13
+        private const val CMD_GET_SECURITY_INFO: Byte = 0x14
 
         // RTC "force download mode" bit (ESP32-S3). Entry via the USB-JTAG
         // ROM handler or our reboot_dl command sets it, and it SURVIVES
@@ -87,7 +89,12 @@ class EspRomFlasher(
         // Known magics from esptool's ROM descriptors. Not exhaustive --
         // anything we don't recognize is treated as "extended" since all
         // post-2020 chips use the 20-byte form; only the original ESP32
-        // and ESP8266 want the 16-byte one.
+        // and ESP8266 want the 16-byte one. On modern chips (S3+, C3+, C5+,
+        // C6+, H2, P4) detectChip() prefers GET_SECURITY_INFO's chip_id
+        // field, which doesn't depend on a hard-coded magic table that
+        // falls behind every new silicon revision. These magics are the
+        // fallback for chips where GET_SECURITY_INFO isn't implemented
+        // (classic ESP32, ESP8266) or fails.
         private const val MAGIC_ESP32    = 0x00F01D83
         private const val MAGIC_ESP8266  = 0xFFF0C101.toInt()
         private val MAGIC_ESP32_S2 = intArrayOf(0x000007C6)
@@ -95,6 +102,21 @@ class EspRomFlasher(
         private val MAGIC_ESP32_C3 = intArrayOf(0x6921506F, 0x1B31506F, 0x4881606F, 0x4361606F)
         private val MAGIC_ESP32_C5 = intArrayOf(0x1101406F, 0x9AC1816F.toInt())
         private val MAGIC_ESP32_C6 = intArrayOf(0x2CE0806F)
+
+        // IMAGE_CHIP_ID from each target's esptool/targets/*.py. GET_SECURITY_INFO
+        // returns the chip_id field at response-data offset 12 (after 4 bytes
+        // of flags + 8 bytes of flash_crypt_cnt / key_purposes). This is how
+        // esptool identifies silicon that sets USES_MAGIC_VALUE = False (C5,
+        // some C6 revisions), where the magic register approach fails or
+        // returns an unlisted value.
+        private val CHIP_ID_MAP: Map<Int, ChipType> = mapOf(
+            0 to ChipType.Esp32,
+            2 to ChipType.Esp32S2,
+            5 to ChipType.Esp32C3,
+            9 to ChipType.Esp32S3,
+            13 to ChipType.Esp32C6,
+            23 to ChipType.Esp32C5,
+        )
 
         // ESP32-S3 Lonely Binary S3 Gold: 16 MB external SPI flash.
         private const val FLASH_TOTAL_SIZE = 0x1000000 // 16 MB
@@ -368,15 +390,45 @@ class EspRomFlasher(
     }
 
     /**
-     * Identify the chip family by reading its ROM magic register. Needed
-     * because classic ESP32 wants a 16-byte FLASH_BEGIN payload and
-     * newer chips want a 20-byte extended form. Guesses safely when it
-     * sees an unknown magic (treats as extended; worst case the chip is
-     * an unknown ESP32-Sx or Cx and 20 bytes is still correct).
+     * Last magic register value and chip_id read during detectChip(). Both
+     * are -1 if detection didn't reach that step. Exposed so the caller
+     * can log raw values on an Unknown result, which lets us add new
+     * silicon revisions by looking at what the chip actually reported
+     * instead of guessing.
+     */
+    var lastDetectMagic: Int = -1
+        private set
+    var lastDetectChipId: Int = -1
+        private set
+
+    /**
+     * Identify the chip family.
+     *
+     * Tries two sources in order:
+     *
+     *   1. `GET_SECURITY_INFO` (ESP command 0x14). Returns a packed struct
+     *      whose chip_id field at byte offset 12 is a stable integer per
+     *      silicon family (see CHIP_ID_MAP, IMAGE_CHIP_ID in esptool's
+     *      targets/*.py). This is the method esptool prefers and it
+     *      survives new silicon revisions, because the chip_id is burned
+     *      into ROM and doesn't shift with every ECO step.
+     *
+     *   2. Magic register at 0x40001000. Used for the classic ESP32 and
+     *      ESP8266 which don't implement GET_SECURITY_INFO, and as a last
+     *      resort when the chip replies to GET_SECURITY_INFO with garbage.
+     *
+     * If neither resolves, returns Unknown and the caller can log
+     * lastDetectMagic / lastDetectChipId to add the missing entry.
+     * Unknown chips still flash safely because ChipType.Unknown uses the
+     * extended-FLASH_BEGIN form, which every post-2020 chip accepts.
      */
     fun detectChip(): ChipType {
-        val magic = readReg(CHIP_DETECT_MAGIC_REG)
-        val detected = when (magic) {
+        lastDetectChipId = runCatching { getChipIdViaSecurityInfo() }.getOrDefault(-1)
+        val fromId = CHIP_ID_MAP[lastDetectChipId]
+        if (fromId != null) { chip = fromId; return fromId }
+
+        lastDetectMagic = runCatching { readReg(CHIP_DETECT_MAGIC_REG) }.getOrDefault(-1)
+        val fromMagic = when (lastDetectMagic) {
             MAGIC_ESP32 -> ChipType.Esp32
             MAGIC_ESP8266 -> ChipType.Esp8266
             in MAGIC_ESP32_S2.toList() -> ChipType.Esp32S2
@@ -386,8 +438,90 @@ class EspRomFlasher(
             in MAGIC_ESP32_C6.toList() -> ChipType.Esp32C6
             else -> ChipType.Unknown
         }
-        chip = detected
-        return detected
+        chip = fromMagic
+        return fromMagic
+    }
+
+    /**
+     * Ask the chip for its security info and extract chip_id. On ROMs
+     * that don't implement this command (classic ESP32, ESP8266) the
+     * READ times out and we throw -- the caller falls back to the magic
+     * register path.
+     *
+     * Response layout (from esptool/loader.py's get_chip_id):
+     *   struct.unpack("<IBBBBBBBBII", res[:20])  # flags, 8x u8, chip_id, api_ver
+     *   chip_id = res[9]  -> 4 bytes starting at byte offset 12, little-endian
+     */
+    private fun getChipIdViaSecurityInfo(): Int {
+        sendCommand(CMD_GET_SECURITY_INFO, ByteArray(0), checksum = 0)
+        // Response body is at least 20 bytes on every chip that answers.
+        // Ask for 20; readResponse validates the ACK and gives us the
+        // packet including the 8-byte header, so chip_id lives at
+        // packet[8+12..8+15].
+        val packet = readResponse(CMD_GET_SECURITY_INFO, timeoutMs = 2_000, respDataLen = 20)
+        if (packet.size < 24) {
+            throw IllegalStateException("GET_SECURITY_INFO reply too short (${packet.size}B)")
+        }
+        val off = 8 + 12
+        return (packet[off].toInt() and 0xFF) or
+               ((packet[off + 1].toInt() and 0xFF) shl 8) or
+               ((packet[off + 2].toInt() and 0xFF) shl 16) or
+               ((packet[off + 3].toInt() and 0xFF) shl 24)
+    }
+
+    /**
+     * Ask the ROM to switch to a new UART baud, then switch the host-side
+     * port to match. The ROM's SYNC/load sequence runs at the current
+     * baud until this command succeeds, then every subsequent frame uses
+     * [newBaud]. Big win: at 460800 the C5's 3.8 MB firmware flashes in
+     * ~90 s instead of ~360 s at 115200.
+     *
+     * Payload is 8 bytes: new_baud (LE u32) + old_baud (LE u32). The ROM
+     * uses old_baud=0 convention for the first switch. Pass the current
+     * baud only when you're re-issuing the command after a previous
+     * change (e.g. switching back down before hard_reset).
+     *
+     * The caller MUST change the host-side port baud right after this
+     * call returns. We don't do it here because EspRomFlasher doesn't
+     * own the port's open/close lifecycle.
+     *
+     * On USB-serial-JTAG ports (native USB on S3/C3/C6/H2) the baud is
+     * cosmetic -- the peripheral is bit-rate-agnostic -- so this command
+     * is a no-op in effect but still ACKs. Skip it there to save a round
+     * trip.
+     */
+    fun changeBaudrate(newBaud: Int, oldBaud: Int = 0) {
+        val payload = ByteArray(8)
+        writeLe32(payload, 0, newBaud)
+        writeLe32(payload, 4, oldBaud)
+        sendCommand(CMD_CHANGE_BAUDRATE, payload, checksum = 0)
+        readResponse(CMD_CHANGE_BAUDRATE, timeoutMs = 2_000)
+        // ROM needs a moment to reconfigure its UART divisor before the
+        // next frame arrives.
+        Thread.sleep(50)
+    }
+
+    /**
+     * Longer-delay variant of [resetToBootloader]. Some auto-reset
+     * circuits (slower RC time constants, PNP transistor variants, cheap
+     * CH343P boards like the Waveshare C5 kit) need BOOT held low across
+     * reset longer than the default 100 ms before the chip latches it.
+     * esptool calls this the "extended" classic reset. Try it if the
+     * normal one fails before falling back to the USB-JTAG path.
+     */
+    fun resetToBootloaderExtended() {
+        dtrRts(false, false)
+        Thread.sleep(100)
+        dtrRts(true, false)
+        Thread.sleep(100)
+        dtrRts(true, true)
+        // Hold BOOT low across the reset edge long enough for the slowest
+        // auto-reset caps to actually see it.
+        Thread.sleep(500)
+        dtrRts(false, true)
+        Thread.sleep(100)
+        dtrRts(false, false)
+        drainInput(250)
     }
 
     private fun readReg(address: Int, timeoutMs: Int = 2_000): Int {

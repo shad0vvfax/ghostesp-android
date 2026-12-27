@@ -1469,32 +1469,92 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 appendLine("! Entered ROM via classic DTR/RTS")
             } else {
                 _flashState.value = FlashState.Resetting
-                appendLine("! Trying USB-serial-JTAG reset (native USB port)")
-                runCatching { flasher.resetToBootloaderUsbJtag() }
+                appendLine("! Trying extended-delay DTR/RTS reset (slow auto-reset circuits)")
+                runCatching { flasher.resetToBootloaderExtended() }
                 _flashState.value = FlashState.Syncing
                 if (runCatching { flasher.sync(tries = 5) }.isSuccess) {
-                    appendLine("! Entered ROM via USB-serial-JTAG DTR/RTS")
+                    appendLine("! Entered ROM via extended-delay DTR/RTS")
                 } else {
                     _flashState.value = FlashState.Resetting
-                    appendLine("! Trying reboot_dl (GhostESP fallback)")
-                    port.write("reboot_dl\n".toByteArray(), 500)
-                    Thread.sleep(1800)
+                    appendLine("! Trying USB-serial-JTAG reset (native USB port)")
+                    runCatching { flasher.resetToBootloaderUsbJtag() }
                     _flashState.value = FlashState.Syncing
-                    try {
-                        flasher.sync(tries = 10)
-                        appendLine("! Entered ROM via reboot_dl")
-                    } catch (t: Throwable) {
-                        throw IllegalStateException(
-                            "Couldn't talk to ROM bootloader. Hold the BOOT button, tap " +
-                                "RESET, release BOOT, then flash again. (${t.message})"
-                        )
+                    if (runCatching { flasher.sync(tries = 5) }.isSuccess) {
+                        appendLine("! Entered ROM via USB-serial-JTAG DTR/RTS")
+                    } else {
+                        _flashState.value = FlashState.Resetting
+                        appendLine("! Trying reboot_dl (GhostESP fallback)")
+                        port.write("reboot_dl\n".toByteArray(), 500)
+                        Thread.sleep(1800)
+                        _flashState.value = FlashState.Syncing
+                        try {
+                            flasher.sync(tries = 10)
+                            appendLine("! Entered ROM via reboot_dl")
+                        } catch (t: Throwable) {
+                            throw IllegalStateException(
+                                "Couldn't talk to ROM bootloader. Hold the BOOT button, tap " +
+                                    "RESET, release BOOT, then flash again. (${t.message})"
+                            )
+                        }
                     }
                 }
             }
         }
         val detected = runCatching { flasher.detectChip() }.getOrNull()
         appendLine("! Chip: ${detected?.displayName ?: "detect failed, assuming ESP32-S3-like"}")
+        if (detected == null || detected == EspRomFlasher.ChipType.Unknown) {
+            // Surface the raw detection values so an unrecognized silicon
+            // revision can be added to CHIP_ID_MAP / MAGIC_* without having
+            // to physically mount the board a second time.
+            val chipId = flasher.lastDetectChipId
+            val magic = flasher.lastDetectMagic
+            val chipIdStr = if (chipId >= 0) chipId.toString() else "n/a"
+            val magicStr = if (magic >= 0) "0x%08X".format(magic) else "n/a"
+            appendLine("!   chip_id=$chipIdStr  magic=$magicStr (report to add to known list)")
+        }
         if (detected != null) _detectedChip.value = detected
+    }
+
+    /**
+     * After SYNC succeeds, bump both the chip and the host port to a higher
+     * UART baud so the FLASH_DATA stream flies instead of crawling at the
+     * default 115200. At 460800 a 4 MB image takes about a quarter of the
+     * time; at 115200 it took 365 s on the C5 via CH343P.
+     *
+     * Skip on native USB-serial-JTAG ports (VID 0x303A) -- there the "baud"
+     * is cosmetic, the peripheral already moves at ~1 Mbps regardless, and
+     * the CHANGE_BAUDRATE command is a no-op there anyway.
+     *
+     * Returns a lambda the caller runs in a finally block to restore the
+     * terminal's chosen baud before the chip resets into the app, so the
+     * console log coming out of boot stays legible.
+     */
+    private fun bumpBaudForFlash(port: UsbSerialPort): () -> Unit {
+        val currentBaud = serial.baudRate
+        val isNativeUsbJtag = port.device?.vendorId == 0x303A
+        if (isNativeUsbJtag) {
+            appendLine("! Flash baud: native USB (bit-rate agnostic), leaving at $currentBaud")
+            return { /* nothing to restore */ }
+        }
+        val targetBaud = 460800
+        if (currentBaud >= targetBaud) {
+            appendLine("! Flash baud: already at $currentBaud, not bumping")
+            return { /* already fast */ }
+        }
+        val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
+        val bumped = runCatching { flasher.changeBaudrate(newBaud = targetBaud, oldBaud = currentBaud) }
+        if (bumped.isFailure) {
+            appendLine("! Flash baud: bump to $targetBaud refused by ROM, staying at $currentBaud")
+            return { /* nothing changed */ }
+        }
+        // Switch the host port to match. The setter in UsbSerialManager
+        // reapplies setParameters to the open port live.
+        serial.baudRate = targetBaud
+        appendLine("! Flash baud: $currentBaud -> $targetBaud (will restore after flash)")
+        return {
+            runCatching { flasher.changeBaudrate(newBaud = currentBaud, oldBaud = targetBaud) }
+            serial.baudRate = currentBaud
+        }
     }
 
     private suspend fun flashBytes(bytes: ByteArray, offset: Int) {
@@ -1512,24 +1572,32 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 serial.withExclusivePort { port ->
                     val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
                     syncIntoRomAndDetect(port, flasher)
-                    flasher.flashImage(
-                        image = bytes,
-                        offset = offset,
-                        onPhase = { phase ->
-                            _flashState.value = when (phase) {
-                                EspRomFlasher.Phase.Resetting -> FlashState.Resetting
-                                EspRomFlasher.Phase.Syncing -> FlashState.Syncing
-                                EspRomFlasher.Phase.Erasing -> FlashState.Erasing
-                                EspRomFlasher.Phase.Writing -> FlashState.Writing(0, bytes.size.toLong())
-                                EspRomFlasher.Phase.Finishing -> FlashState.Finishing
-                                EspRomFlasher.Phase.Done -> FlashState.Finishing
-                            }
-                        },
-                        onProgress = { written, total ->
-                            _flashState.value = FlashState.Writing(written, total)
-                        },
-                    )
-                    probeResult = flasher.verifyProbe
+                    val restoreBaud = bumpBaudForFlash(port)
+                    try {
+                        flasher.flashImage(
+                            image = bytes,
+                            offset = offset,
+                            onPhase = { phase ->
+                                _flashState.value = when (phase) {
+                                    EspRomFlasher.Phase.Resetting -> FlashState.Resetting
+                                    EspRomFlasher.Phase.Syncing -> FlashState.Syncing
+                                    EspRomFlasher.Phase.Erasing -> FlashState.Erasing
+                                    EspRomFlasher.Phase.Writing -> FlashState.Writing(0, bytes.size.toLong())
+                                    EspRomFlasher.Phase.Finishing -> FlashState.Finishing
+                                    EspRomFlasher.Phase.Done -> FlashState.Finishing
+                                }
+                            },
+                            onProgress = { written, total ->
+                                _flashState.value = FlashState.Writing(written, total)
+                            },
+                        )
+                        probeResult = flasher.verifyProbe
+                    } finally {
+                        // Restore the terminal baud BEFORE hard_reset so the
+                        // console log coming out of the fresh boot is readable
+                        // at the user's chosen baud.
+                        restoreBaud()
+                    }
                     flasher.hardReset()
                 }
             }
@@ -1587,21 +1655,26 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 serial.withExclusivePort { port ->
                     val flasher = EspRomFlasher(port) { d, r -> serial.setDtrRts(d, r) }
                     syncIntoRomAndDetect(port, flasher)
-                    flasher.prepareForWrites()
-                    flasher.writeImages(
-                        images = images,
-                        onPhase = { phase ->
-                            _flashState.value = when (phase) {
-                                EspRomFlasher.Phase.Erasing -> FlashState.Erasing
-                                EspRomFlasher.Phase.Writing -> FlashState.Writing(0, totalBytes)
-                                EspRomFlasher.Phase.Finishing -> FlashState.Finishing
-                                else -> _flashState.value
-                            }
-                        },
-                        onProgress = { written, _ -> _flashState.value = FlashState.Writing(written, totalBytes) },
-                    )
-                    flasher.finish()
-                    probeResult = flasher.verifyProbe
+                    val restoreBaud = bumpBaudForFlash(port)
+                    try {
+                        flasher.prepareForWrites()
+                        flasher.writeImages(
+                            images = images,
+                            onPhase = { phase ->
+                                _flashState.value = when (phase) {
+                                    EspRomFlasher.Phase.Erasing -> FlashState.Erasing
+                                    EspRomFlasher.Phase.Writing -> FlashState.Writing(0, totalBytes)
+                                    EspRomFlasher.Phase.Finishing -> FlashState.Finishing
+                                    else -> _flashState.value
+                                }
+                            },
+                            onProgress = { written, _ -> _flashState.value = FlashState.Writing(written, totalBytes) },
+                        )
+                        flasher.finish()
+                        probeResult = flasher.verifyProbe
+                    } finally {
+                        restoreBaud()
+                    }
                     flasher.hardReset()
                 }
             }
