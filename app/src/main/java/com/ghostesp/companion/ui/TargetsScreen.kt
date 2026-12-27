@@ -1,5 +1,6 @@
 package com.ghostesp.companion.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,7 +61,9 @@ import androidx.compose.ui.unit.sp
 import com.ghostesp.companion.data.TrackingKind
 import com.ghostesp.companion.data.WifiAp
 import com.ghostesp.companion.data.WifiAttack
+import com.ghostesp.companion.data.WifiBand
 import com.ghostesp.companion.data.WifiStation
+import com.ghostesp.companion.data.band
 import com.ghostesp.companion.serial.ConnectionState
 import com.ghostesp.companion.ui.components.TrackingBanner
 import com.ghostesp.companion.vm.GhostViewModel
@@ -112,6 +115,16 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
 private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
     val aps by vm.aps.collectAsState()
     val selected by vm.selectedApIndices.collectAsState()
+    // "All" vs "2.4" vs "5". Null = All. We save the filter so it survives
+    // rotation, but reset when a new scan brings in fresh data isn't needed:
+    // the filter clamps to available rows naturally, and keeping it lets the
+    // user keep the view they want while repeatedly scanning.
+    var bandFilter: WifiBand? by rememberSaveable { mutableStateOf<WifiBand?>(null) }
+    val visibleAps = remember(aps, bandFilter) {
+        if (bandFilter == null) aps else aps.filter { it.band == bandFilter }
+    }
+    val count24 = remember(aps) { aps.count { it.band == WifiBand.Ghz24 } }
+    val count5 = remember(aps) { aps.count { it.band == WifiBand.Ghz5 } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -158,6 +171,34 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
             )
         }
 
+        // Band filter. Hide when no scan is in yet (nothing to filter) OR
+        // when every AP is on the same band and that band is 2.4 GHz -- the
+        // common case on a 2.4-only chip (S3/S2/classic), where the filter
+        // would be visual noise. Keep it visible the moment a 5 GHz row
+        // shows up so the user can isolate either band on dual-band chips.
+        if (count5 > 0 || (count24 > 0 && bandFilter != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = bandFilter == null,
+                    onClick = { bandFilter = null },
+                    label = { Text("All (${aps.size})") },
+                )
+                FilterChip(
+                    selected = bandFilter == WifiBand.Ghz24,
+                    onClick = { bandFilter = WifiBand.Ghz24 },
+                    label = { Text("2.4 ($count24)") },
+                )
+                FilterChip(
+                    selected = bandFilter == WifiBand.Ghz5,
+                    onClick = { bandFilter = WifiBand.Ghz5 },
+                    label = { Text("5 ($count5)") },
+                )
+            }
+        }
+
         Text(
             text = "Tap to select. Multi-select feeds select -a then attack.",
             style = MaterialTheme.typography.labelSmall,
@@ -169,10 +210,15 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (aps.isEmpty()) {
-                item { EmptyState("No APs yet. Scan or run `list -a`.") }
+            if (visibleAps.isEmpty()) {
+                item {
+                    EmptyState(
+                        if (aps.isEmpty()) "No APs yet. Scan or run `list -a`."
+                        else "No ${bandFilter?.label ?: ""} APs in this scan."
+                    )
+                }
             } else {
-                items(aps, key = { it.index }) { ap ->
+                items(visibleAps, key = { it.index }) { ap ->
                     ApRow(
                         ap = ap,
                         selected = ap.index in selected,
@@ -287,6 +333,31 @@ private fun ApRow(ap: WifiAp, selected: Boolean, onToggle: () -> Unit) {
                 ) {
                     ap.rssi?.let { Text("${it} dBm", style = MaterialTheme.typography.bodySmall) }
                     ap.channel?.let { Text("ch $it", style = MaterialTheme.typography.bodySmall) }
+                    ap.band?.let { band ->
+                        // Colored band badge so 5 GHz rows pop in a long
+                        // mixed list. Tertiary-container for 5 to stand
+                        // apart from the primary-container selection color.
+                        val (bg, fg) = when (band) {
+                            WifiBand.Ghz5 ->
+                                MaterialTheme.colorScheme.tertiaryContainer to
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                            WifiBand.Ghz24 ->
+                                MaterialTheme.colorScheme.surfaceVariant to
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Text(
+                            text = band.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fg,
+                            modifier = Modifier
+                                .padding(horizontal = 0.dp)
+                                .background(
+                                    color = bg,
+                                    shape = MaterialTheme.shapes.extraSmall,
+                                )
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
                     ap.security?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
