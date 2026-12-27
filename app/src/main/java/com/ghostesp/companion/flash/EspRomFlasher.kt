@@ -393,10 +393,10 @@ class EspRomFlasher(
      *
      *   1. `GET_SECURITY_INFO` (ESP command 0x14). Returns a packed struct
      *      whose chip_id field at byte offset 12 is a stable integer per
-     *      silicon family (see CHIP_ID_MAP, IMAGE_CHIP_ID in esptool's
-     *      targets/*.py). This is the method esptool prefers and it
-     *      survives new silicon revisions, because the chip_id is burned
-     *      into ROM and doesn't shift with every ECO step.
+     *      silicon family (see IMAGE_CHIP_ID in esptool's per-chip target
+     *      modules). This is the method esptool prefers and it survives
+     *      new silicon revisions, because the chip_id is burned into ROM
+     *      and doesn't shift with every ECO step.
      *
      *   2. Magic register at 0x40001000. Used for the classic ESP32 and
      *      ESP8266 which don't implement GET_SECURITY_INFO, and as a last
@@ -409,7 +409,7 @@ class EspRomFlasher(
      */
     fun detectChip(): ChipType {
         lastDetectChipId = runCatching { getChipIdViaSecurityInfo() }.getOrDefault(-1)
-        // IMAGE_CHIP_ID from each target's esptool/targets/*.py. These stay
+        // IMAGE_CHIP_ID from each per-chip target in esptool. These stay
         // stable per silicon family; esptool uses the same mapping for
         // chips that set USES_MAGIC_VALUE = False (C5, newer C6 revisions)
         // where the magic-register approach falls behind each ECO step.
