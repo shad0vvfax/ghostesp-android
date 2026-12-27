@@ -123,29 +123,28 @@ class EspRomFlasher(
     }
 
     /**
-     * Toggle DTR/RTS to kick the ESP32-S3 into ROM download mode.
+     * Toggle DTR/RTS to kick the chip into ROM download mode via an
+     * external UART bridge (CH340, CH343P, CH9102, CP210x, FTDI, ...).
      *
-     * Works for both USB-JTAG-serial (native USB on S3) and classic UART
-     * bridges. The ESP32-S3 USB-serial-JTAG peripheral reads DTR as
-     * "reset asserted" and RTS as "GPIO0 low" at the host-driver layer, so
-     * the same sequence drives both paths correctly.
+     * Mirrors esptool's `classic_bootloader_reset` in
+     * esp-pylib/esp_pylib/serial_reset.py exactly -- same three phases,
+     * same order, same timings. The strap pins (IO0 / IO9 depending on
+     * target) are LATCHED at the moment EN rises, so IO0 MUST be low
+     * at that instant to enter download mode. We get that by asserting
+     * DTR (IO0=LOW) in the SAME write that deasserts RTS (EN=HIGH).
+     *
+     * [dtrRts] maps directly to pyserial / usb-serial-for-android's
+     * setDTR / setRTS: `true` means DTR/RTS *asserted*, which in turn
+     * drives the chip-side strap transistor's base and pulls IO0 / EN
+     * LOW. Call sites read like the esp-pylib source so comparisons are
+     * one-to-one.
      */
     fun resetToBootloader() {
-        // Idle: both deasserted.
-        dtrRts(false, false)
-        Thread.sleep(100)
-        // Assert reset, keep boot released.
-        dtrRts(true, false)
-        Thread.sleep(100)
-        // Pull boot low, still in reset.
-        dtrRts(true, true)
-        Thread.sleep(100)
-        // Release reset while boot is still low -> enters ROM download.
-        dtrRts(false, true)
-        Thread.sleep(50)
-        // Release boot. Device is now sitting in ROM waiting for SYNC.
-        dtrRts(false, false)
-        // Drain any boot junk.
+        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset, boot released
+        Thread.sleep(100)                 // enter_boot_delay
+        dtrRts(dtr = true, rts = false)   // IO0=LOW,  EN=HIGH -- release reset WITH IO0 low → ROM download
+        Thread.sleep(50)                  // reset_delay (DEFAULT_RESET_DELAY)
+        dtrRts(dtr = false, rts = false)  // IO0=HIGH -- release boot pin, chip now sitting in ROM
         drainInput(150)
     }
 
@@ -191,11 +190,17 @@ class EspRomFlasher(
         drainInput(150)
     }
 
-    /** Toggle reset only; brings chip back into user app. */
+    /**
+     * Pulse EN low to hard-reset into the user app. Mirrors esp-pylib's
+     * `hard_reset`: hold EN low with IO0 HIGH (so strap pins latch the
+     * app-boot pattern), then release EN. Any value other than IO0=HIGH
+     * at the reset edge will trip the chip back into download mode,
+     * which is exactly the bug this call is meant to avoid.
+     */
     fun hardReset() {
-        dtrRts(true, false)
-        Thread.sleep(100)
-        dtrRts(false, false)
+        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset
+        Thread.sleep(100)                 // hold_delay
+        dtrRts(dtr = false, rts = false)  // IO0=HIGH, EN=HIGH -- release, app boots
     }
 
     /**
@@ -499,25 +504,25 @@ class EspRomFlasher(
     }
 
     /**
-     * Longer-delay variant of [resetToBootloader]. Some auto-reset
-     * circuits (slower RC time constants, PNP transistor variants, cheap
-     * CH343P boards like the Waveshare C5 kit) need BOOT held low across
-     * reset longer than the default 100 ms before the chip latches it.
-     * esptool calls this the "extended" classic reset. Try it if the
-     * normal one fails before falling back to the USB-JTAG path.
+     * Long-delay variant of [resetToBootloader]. Same three-phase pulse
+     * train, same polarity, same strap-latch moment -- only the
+     * post-release hold time grows from 50 ms to 1200 ms. That matches
+     * esptool's `extra_delay=True` (reset.py) and covers slow auto-reset
+     * circuits with large RC time constants: cheap CH343P / CH9102
+     * boards (Waveshare C5 kit, generic C3 devkits with 1 uF reset caps
+     * instead of the usual 100 nF) that need the BOOT line held past
+     * the slow edge before the chip strap-latches it.
+     *
+     * Try this after [resetToBootloader] fails but before [resetToBootloaderUsbJtag]
+     * (the USB-JTAG dance is useless on a UART-bridge-only port and only
+     * helps on native USB silicon).
      */
     fun resetToBootloaderExtended() {
-        dtrRts(false, false)
-        Thread.sleep(100)
-        dtrRts(true, false)
-        Thread.sleep(100)
-        dtrRts(true, true)
-        // Hold BOOT low across the reset edge long enough for the slowest
-        // auto-reset caps to actually see it.
-        Thread.sleep(500)
-        dtrRts(false, true)
-        Thread.sleep(100)
-        dtrRts(false, false)
+        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset
+        Thread.sleep(100)                 // enter_boot_delay
+        dtrRts(dtr = true, rts = false)   // IO0=LOW,  EN=HIGH -- release reset, hold IO0 low
+        Thread.sleep(1200)                // extra_delay=True in esptool; covers slow RC reset caps
+        dtrRts(dtr = false, rts = false)  // IO0=HIGH -- done
         drainInput(250)
     }
 
