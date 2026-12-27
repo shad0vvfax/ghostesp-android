@@ -118,17 +118,27 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
             }
         }
 
-    // The library's built-in default prober misses some common CH34x
-    // variants (CH343 on 0x55D5 / 0x55D8, CH9102F on 0x55D9) that modern
-    // ESP32 dev boards use for their USB-UART bridge. Our Lonely Binary
-    // S3 Gold's bridge is a CH343 — without this overlay probeDevice()
-    // returns null and connect() fails even though the USB_DEVICE_ATTACHED
-    // filter matched. Build a prober from the default table plus explicit
-    // WCH PIDs so every bridge variant we're likely to see resolves.
+    // WCH ships two different serial-bridge families under the same
+    // vendor id (0x1A86), and they need different drivers:
+    //   - CH340 / CH341 (incl. the CH340K on the Lonely Binary S3 Gold,
+    //     PIDs 0x5512 / 0x5523 / 0x7522 / 0x7523 / 0x7584) use a custom
+    //     protocol handled by Ch34xSerialDriver.
+    //   - CH343 (incl. the CH343P on the Waveshare C5 kit) and CH9102
+    //     variants are standard USB CDC-ACM; they need CdcAcmSerialDriver.
+    //
+    // PIDs 0x55D2..0x55DB are CH343 / CH9102 range. The library's default
+    // table ships some of them routed to Ch34xSerialDriver, which fails
+    // at `init #1` ("Expected 0x0 byte, but get 0x8") because the CH343's
+    // register map is nothing like the CH340's. Override those PIDs with
+    // CdcAcmSerialDriver -- adding a product with the same key overwrites
+    // the existing entry.
+    private val cdcAcmWchPids =
+        intArrayOf(0x55D2, 0x55D3, 0x55D4, 0x55D5, 0x55D7, 0x55D8, 0x55D9, 0x55DA, 0x55DB)
+
     private val serialProber: UsbSerialProber by lazy {
         val table = UsbSerialProber.getDefaultProbeTable()
-        intArrayOf(0x55D3, 0x55D4, 0x55D5, 0x55D7, 0x55D8, 0x55D9, 0x55DA, 0x55DB).forEach { pid ->
-            table.addProduct(0x1A86, pid, Ch34xSerialDriver::class.java)
+        cdcAcmWchPids.forEach { pid ->
+            table.addProduct(0x1A86, pid, CdcAcmSerialDriver::class.java)
         }
         UsbSerialProber(table)
     }
@@ -155,9 +165,21 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
 
     private fun buildForcedDriver(device: UsbDevice): UsbSerialDriver? {
         val vid = device.vendorId
+        val pid = device.productId
         when (vid) {
-            0x1A86, 0x4348 -> runCatching { Ch34xSerialDriver(device) }.getOrNull()
-                ?.let { return it }
+            0x1A86, 0x4348 -> {
+                // WCH: split by PID. CH343/CH9102 (CDC-ACM) must NOT go to
+                // Ch34xSerialDriver -- its init #1 register check fails on
+                // them. Ch34xSerialDriver is only right for CH340/CH341.
+                val forced = if (pid in cdcAcmWchPids) {
+                    runCatching {
+                        if (CdcAcmSerialDriver.probe(device)) CdcAcmSerialDriver(device) else null
+                    }.getOrNull()
+                } else {
+                    runCatching { Ch34xSerialDriver(device) }.getOrNull()
+                }
+                if (forced != null) return forced
+            }
             0x10C4 -> runCatching { Cp21xxSerialDriver(device) }.getOrNull()
                 ?.let { return it }
         }
@@ -220,13 +242,13 @@ class UsbSerialManager(private val appContext: Context) : SerialInputOutputManag
         synchronized(connectLock) {
             if (_state.value != ConnectionState.Disconnected &&
                 _state.value != ConnectionState.Error) return
-            // Three-tier resolution, same strategy the upstream GhostESP
-            // Companion uses: default prober → custom PID overlay → raw
-            // CdcAcmSerialDriver.probe(). The CDC-ACM fallback is what
-            // actually rescues boards like the Lonely Binary S3 Gold whose
-            // bridge chip (CH343 variant on PID 0x55D5) isn't in either
-            // probe table but *does* enumerate as a USB-CDC device, which
-            // CdcAcmSerialDriver can drive directly.
+            // Two-tier resolution: our overlay-augmented prober (default
+            // table + CH343/CH9102 WCH PIDs forced to CdcAcmSerialDriver)
+            // first, then a raw CdcAcmSerialDriver.probe() as a last
+            // resort for any CDC-ACM bridge we don't have a VID/PID entry
+            // for. The CH340K on the S3 Gold (VID 0x1A86 PID 0x7522) and
+            // the CH343P on the Waveshare C5 kit (PID in 0x55D3..0x55DB)
+            // both resolve in tier one.
             val driver = serialProber.probeDevice(device)
                 ?: runCatching {
                     if (CdcAcmSerialDriver.probe(device)) CdcAcmSerialDriver(device) else null
