@@ -47,24 +47,6 @@ class EspRomFlasher(
     var chip: ChipType? = null
         private set
 
-    // IMAGE_CHIP_ID from each target's esptool/targets/*.py. GET_SECURITY_INFO
-    // returns the chip_id field at response-data offset 12 (after 4 bytes
-    // of flags + 8 bytes of flash_crypt_cnt / key_purposes). This is how
-    // esptool identifies silicon that sets USES_MAGIC_VALUE = False (C5,
-    // some C6 revisions), where the magic register approach fails or
-    // returns an unlisted value. Kept in the class body (not the companion
-    // object) so the enum constants resolve cleanly -- forward references
-    // to sibling nested types from inside a companion initializer cascade
-    // into "unresolved reference" errors across the whole class.
-    private val chipIdMap: Map<Int, ChipType> = mapOf(
-        0 to ChipType.Esp32,
-        2 to ChipType.Esp32S2,
-        5 to ChipType.Esp32C3,
-        9 to ChipType.Esp32S3,
-        13 to ChipType.Esp32C6,
-        23 to ChipType.Esp32C5,
-    )
-
     companion object {
         // SLIP markers.
         private const val SLIP_END: Byte = 0xC0.toByte()
@@ -427,7 +409,19 @@ class EspRomFlasher(
      */
     fun detectChip(): ChipType {
         lastDetectChipId = runCatching { getChipIdViaSecurityInfo() }.getOrDefault(-1)
-        val fromId = chipIdMap[lastDetectChipId]
+        // IMAGE_CHIP_ID from each target's esptool/targets/*.py. These stay
+        // stable per silicon family; esptool uses the same mapping for
+        // chips that set USES_MAGIC_VALUE = False (C5, newer C6 revisions)
+        // where the magic-register approach falls behind each ECO step.
+        val fromId: ChipType? = when (lastDetectChipId) {
+            0 -> ChipType.Esp32
+            2 -> ChipType.Esp32S2
+            5 -> ChipType.Esp32C3
+            9 -> ChipType.Esp32S3
+            13 -> ChipType.Esp32C6
+            23 -> ChipType.Esp32C5
+            else -> null
+        }
         if (fromId != null) { chip = fromId; return fromId }
 
         lastDetectMagic = runCatching { readReg(CHIP_DETECT_MAGIC_REG) }.getOrDefault(-1)
