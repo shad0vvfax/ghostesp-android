@@ -140,11 +140,11 @@ class EspRomFlasher(
      * one-to-one.
      */
     fun resetToBootloader() {
-        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset, boot released
+        dtrRts(false, true)   // IO0=HIGH, EN=LOW  -- chip in reset, boot released
         Thread.sleep(100)                 // enter_boot_delay
-        dtrRts(dtr = true, rts = false)   // IO0=LOW,  EN=HIGH -- release reset WITH IO0 low → ROM download
+        dtrRts(true, false)   // IO0=LOW,  EN=HIGH -- release reset WITH IO0 low → ROM download
         Thread.sleep(50)                  // reset_delay (DEFAULT_RESET_DELAY)
-        dtrRts(dtr = false, rts = false)  // IO0=HIGH -- release boot pin, chip now sitting in ROM
+        dtrRts(false, false)  // IO0=HIGH -- release boot pin, chip now sitting in ROM
         drainInput(150)
     }
 
@@ -198,9 +198,9 @@ class EspRomFlasher(
      * which is exactly the bug this call is meant to avoid.
      */
     fun hardReset() {
-        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset
+        dtrRts(false, true)   // IO0=HIGH, EN=LOW  -- chip in reset
         Thread.sleep(100)                 // hold_delay
-        dtrRts(dtr = false, rts = false)  // IO0=HIGH, EN=HIGH -- release, app boots
+        dtrRts(false, false)  // IO0=HIGH, EN=HIGH -- release, app boots
     }
 
     /**
@@ -518,11 +518,11 @@ class EspRomFlasher(
      * helps on native USB silicon).
      */
     fun resetToBootloaderExtended() {
-        dtrRts(dtr = false, rts = true)   // IO0=HIGH, EN=LOW  -- chip in reset
+        dtrRts(false, true)   // IO0=HIGH, EN=LOW  -- chip in reset
         Thread.sleep(100)                 // enter_boot_delay
-        dtrRts(dtr = true, rts = false)   // IO0=LOW,  EN=HIGH -- release reset, hold IO0 low
+        dtrRts(true, false)   // IO0=LOW,  EN=HIGH -- release reset, hold IO0 low
         Thread.sleep(1200)                // extra_delay=True in esptool; covers slow RC reset caps
-        dtrRts(dtr = false, rts = false)  // IO0=HIGH -- done
+        dtrRts(false, false)  // IO0=HIGH -- done
         drainInput(250)
     }
 
