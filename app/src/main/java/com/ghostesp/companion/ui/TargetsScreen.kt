@@ -379,15 +379,41 @@ private fun StationRow(station: WifiStation, selected: Boolean, onPick: () -> Un
         ) {
             RadioButton(selected = selected, onClick = onPick)
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "#${station.index}  ${station.mac}",
-                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
-                )
+                // Row 1: station MAC, with vendor inline when we have one.
+                // Vendor often says "Private address" (MAC randomized) --
+                // kept verbatim because that is itself useful intel.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "#${station.index}  ${station.mac}",
+                        style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+                    )
+                    station.stationVendor
+                        ?.takeIf { !it.equals("Unknown", ignoreCase = true) }
+                        ?.let {
+                            Text(
+                                text = "  · $it",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                }
+                // Row 2: associated AP, named when the firmware knows the
+                // SSID, BSSID + optional vendor otherwise.
+                station.apSsid?.let {
+                    Text(
+                        text = "AP: $it",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.padding(top = 2.dp),
                 ) {
                     station.apBssid?.let { Text("→ $it", style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp)) }
+                    station.apVendor
+                        ?.takeIf { !it.equals("Unknown", ignoreCase = true) }
+                        ?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     station.rssi?.let { Text("${it} dBm", style = MaterialTheme.typography.bodySmall) }
                     station.channel?.let { Text("ch $it", style = MaterialTheme.typography.bodySmall) }
                 }

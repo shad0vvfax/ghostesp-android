@@ -561,7 +561,37 @@ object GhostParser {
             ?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in -110..0 }
         val channel = Regex("(?i)\\bchannel\\s*[:=]\\s*(\\d{1,3})").find(line)
             ?.groupValues?.get(1)?.toIntOrNull()
-        return WifiStation(idx, mac, apMac, rssi, channel)
+
+        // Scansta's newer block prints OUI lookups and the AP SSID. These
+        // fields are comma-terminated in the firmware output and every value
+        // we want to capture may itself contain commas and spaces (e.g.
+        // "Samsung Electronics Co.,Ltd", "Apple, Inc."). Match up to the
+        // next labeled field, OR end of string, so vendor strings with their
+        // own commas survive intact.
+        val labelStop = "(?=,\\s*(?:STA\\s+Vendor|Station\\s+Vendor|Associated\\s+AP|AP\\s+BSSID|BSSID|AP\\s+Vendor|RSSI|Channel)\\s*[:=])|$"
+        fun capture(label: String): String? =
+            Regex("(?i)\\b$label\\s*[:=]\\s*(.+?)(?:$labelStop)").find(line)
+                ?.groupValues?.get(1)
+                ?.trim()
+                ?.trimEnd(',')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val stationVendor = capture("(?:sta|station)\\s+vendor")
+        val apSsid = capture("associated\\s+ap")
+            ?.removeSurrounding("(", ")")
+            ?.takeIf { it.isNotBlank() && !it.equals("Unknown AP", ignoreCase = true) }
+        val apVendor = capture("ap\\s+vendor")
+
+        return WifiStation(
+            index = idx,
+            mac = mac,
+            apBssid = apMac,
+            rssi = rssi,
+            channel = channel,
+            stationVendor = stationVendor,
+            apSsid = apSsid,
+            apVendor = apVendor,
+        )
     }
 
     internal fun stripAnsi(s: String): String = s

@@ -1309,10 +1309,16 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         val assignedIdx = existing?.index ?: nextSynthStationIndex++
         stationStaging[st.mac] = st.copy(
             index = assignedIdx,
-            // Prefer non-null fields from either source.
+            // Prefer non-null fields from either source. Both the "list -s"
+            // table and the live scansta block fill a different subset of
+            // these, so an update from either shape should enrich (not
+            // erase) what we already have.
             apBssid = st.apBssid ?: existing?.apBssid,
             rssi = st.rssi ?: existing?.rssi,
             channel = st.channel ?: existing?.channel,
+            stationVendor = st.stationVendor ?: existing?.stationVendor,
+            apSsid = st.apSsid ?: existing?.apSsid,
+            apVendor = st.apVendor ?: existing?.apVendor,
         )
         return true
     }

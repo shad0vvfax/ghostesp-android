@@ -15,6 +15,15 @@ data class WifiStation(
     val apBssid: String?,
     val rssi: Int?,
     val channel: Int?,
+    /** OUI vendor the firmware prints for the station radio. "Unknown" and
+     *  "Private address" (MAC randomization) are kept verbatim so we can
+     *  show them as-is rather than silently dropping the field. */
+    val stationVendor: String? = null,
+    /** SSID the firmware prints for the AP the station is associated with.
+     *  "(Unknown AP)" when the AP hasn't been seen in the AP scan yet. */
+    val apSsid: String? = null,
+    /** OUI vendor of the AP radio. Same verbatim treatment as stationVendor. */
+    val apVendor: String? = null,
 )
 
 /**
