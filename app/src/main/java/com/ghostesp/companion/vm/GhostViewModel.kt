@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.ghostesp.companion.data.BleDevice
 import com.ghostesp.companion.data.BleKind
 import com.ghostesp.companion.data.BleSpamType
+import com.ghostesp.companion.data.GhostLinkState
+import com.ghostesp.companion.data.GhostLinkStatus
 import com.ghostesp.companion.data.GhostParser
 import com.ghostesp.companion.data.GpsFix
 import com.ghostesp.companion.data.RssiSample
@@ -165,6 +167,15 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     private var parseTimeoutJob: Job? = null
     private var parseFlushJob: Job? = null
+
+    // GhostLink (board-to-board UART link) state ──────────────────────────
+    //
+    // Mirrors what `commstatus` reports plus any peer names we see fly by
+    // in Discovered / Connecting / Connected / Disconnected lines. The
+    // firmware is the source of truth; we just cache the latest snapshot
+    // for the status chip + the pane. Updated by feedGhostLinkLines().
+    private val _ghostLink = MutableStateFlow(GhostLinkStatus())
+    val ghostLink: StateFlow<GhostLinkStatus> = _ghostLink.asStateFlow()
 
     // BLE state ────────────────────────────────────────────────────────────
     private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(
@@ -732,6 +743,30 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopDeauth() = send("stopdeauth")
 
+    // ── GhostLink actions ──────────────────────────────────────────────────
+
+    /** Poll the firmware for a fresh `commstatus` reading. */
+    fun refreshGhostLink() = send("commstatus")
+
+    /**
+     * Start discovery. The firmware auto-connects to the
+     * lexicographically-smaller peer name once both boards see each
+     * other, so this is often the only action the user needs.
+     */
+    fun startGhostLinkDiscovery() {
+        // Clear the stale discovered list so the pane doesn't show
+        // peers from a previous session that may no longer be present.
+        _ghostLink.update { it.copy(discovered = emptySet()) }
+        send("commdiscovery")
+    }
+
+    /** Explicit pair-up with a peer name from the discovered list. */
+    fun connectGhostLinkPeer(peerName: String) {
+        send("commconnect $peerName")
+    }
+
+    fun disconnectGhostLink() = send("commdisconnect")
+
     fun trackSelectedAp() {
         val one = _selectedApIndices.value.singleOrNull()
         if (one == null) {
@@ -1164,6 +1199,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 armParseTimeout()
             }
         }
+        // Watch every line (independent of parseMode) for GhostLink events
+        // so the status chip stays live even while the user is running a
+        // scan in parseMode.Aps / Stations / BLE.
+        feedGhostLinkLines(newLines)
         if (_tracking.value != null) feedTracking(newLines)
         if (_wardrivingActive.value) feedWardrive(newLines)
         // Wi-Fi detector events ([FLOCK] lines and Pineapple blocks) arrive
@@ -1234,6 +1273,54 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             kotlin.math.cos(la) * kotlin.math.cos(lb) *
             kotlin.math.sin(dLon / 2).let { it * it }
         return 2 * r * kotlin.math.asin(kotlin.math.sqrt(h))
+    }
+
+    /**
+     * Scan every incoming line for GhostLink events emitted by
+     * esp_comm_manager / cmd_comm and update [_ghostLink] accordingly.
+     * The firmware runs its own discovery / handshake state machine so
+     * we only have to watch for the printed events -- we never try to
+     * guess state locally.
+     *
+     * Supported lines:
+     *   - "Communication Status: <STATE>"          (commstatus reply)
+     *   - "Discovered peer: <NAME>"                (discovery callback)
+     *   - "Attempting to connect to peer: <NAME>"  (commconnect echo)
+     *   - "Connecting to peer: <NAME>"             (manager auto-connect)
+     *   - "Connected to peer. Ready to send commands."
+     *   - "Disconnected from peer."
+     */
+    private fun feedGhostLinkLines(newLines: List<String>) {
+        for (raw in newLines) {
+            GhostParser.parseGhostLinkStatus(raw)?.let { st ->
+                _ghostLink.update { cur ->
+                    cur.copy(
+                        state = st,
+                        // Drop the peer name on any state that means we're
+                        // not actually linked to anyone, so the chip
+                        // doesn't lie.
+                        peerName = if (st == GhostLinkState.Connected || st == GhostLinkState.Handshake) cur.peerName else null,
+                    )
+                }
+                continue
+            }
+            GhostParser.parseGhostLinkDiscovered(raw)?.let { name ->
+                _ghostLink.update { it.copy(discovered = it.discovered + name) }
+                continue
+            }
+            GhostParser.parseGhostLinkConnecting(raw)?.let { name ->
+                _ghostLink.update { it.copy(state = GhostLinkState.Handshake, peerName = name) }
+                continue
+            }
+            if (GhostParser.isGhostLinkConnectedLine(raw)) {
+                _ghostLink.update { it.copy(state = GhostLinkState.Connected) }
+                continue
+            }
+            if (GhostParser.isGhostLinkDisconnectedLine(raw)) {
+                _ghostLink.update { GhostLinkStatus() }
+                continue
+            }
+        }
     }
 
     private fun feedTracking(newLines: List<String>) {

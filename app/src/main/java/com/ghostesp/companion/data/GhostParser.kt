@@ -594,6 +594,44 @@ object GhostParser {
         )
     }
 
+    // ── GhostLink (board-to-board UART link) ───────────────────────────────
+
+    /**
+     * Firmware prints `Communication Status: <STATE>` on `commstatus`
+     * (cmd_comm.c:handle_comm_status). Returns the state enum or null
+     * if this line isn't a status line.
+     */
+    fun parseGhostLinkStatus(line: String): GhostLinkState? {
+        val m = Regex("""(?i)Communication Status:\s*([A-Z_]+)""").find(stripAnsi(line))
+            ?: return null
+        return GhostLinkState.fromFirmware(m.groupValues[1])
+    }
+
+    /**
+     * "Discovered peer: NAME" line (esp_comm_manager.c:919). Returns the
+     * peer name or null. Peer names look like "ESP_A1B2C3" -- letters,
+     * digits, underscore -- we keep whatever the firmware printed.
+     */
+    fun parseGhostLinkDiscovered(line: String): String? =
+        Regex("""(?i)Discovered peer:\s*(\S+)""").find(stripAnsi(line))?.groupValues?.get(1)
+
+    /**
+     * "Connecting to peer: NAME" / "Attempting to connect to peer: NAME"
+     * -- the firmware emits both wordings from different code paths
+     * (esp_comm_manager.c:1877 and cmd_comm.c:54). Match either.
+     */
+    fun parseGhostLinkConnecting(line: String): String? =
+        Regex("""(?i)(?:Attempting to connect|Connecting) to peer:\s*(\S+)""")
+            .find(stripAnsi(line))?.groupValues?.get(1)
+
+    /** "Connected to peer. Ready to send commands." (cmd_comm.c:132). */
+    fun isGhostLinkConnectedLine(line: String): Boolean =
+        Regex("""(?i)Connected to peer\.""").containsMatchIn(stripAnsi(line))
+
+    /** "Disconnected from peer." (cmd_comm.c:143). */
+    fun isGhostLinkDisconnectedLine(line: String): Boolean =
+        Regex("""(?i)Disconnected from peer""").containsMatchIn(stripAnsi(line))
+
     internal fun stripAnsi(s: String): String = s
         .replace(Regex("""\u001B\[[0-?]*[ -/]*[@-~]"""), "")
         // Bare ANSI SGR sequences without the ESC byte (seen in GhostESP output
