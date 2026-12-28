@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GpsFixed
@@ -28,11 +26,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,24 +43,11 @@ fun MainScreen(vm: GhostViewModel) {
     val state by vm.state.collectAsState()
     val device by vm.device.collectAsState()
     val detectedChip by vm.detectedChip.collectAsState()
-    val ghostLink by vm.ghostLink.collectAsState()
     // Default to Shell (index 4) on first launch so the serial terminal
     // is visible as soon as the chip connects. rememberSaveable keeps
     // whatever tab the user moved to across config changes and process
     // death; the default only applies before they have picked one.
     var tab by rememberSaveable { mutableIntStateOf(4) }
-    // GhostLink pane visibility. Not saveable: a modal sheet shouldn't
-    // reappear after a config change unless the user re-taps the chip.
-    var ghostLinkPaneOpen by remember { mutableStateOf(false) }
-
-    // When the serial link transitions to Connected, poll `commstatus`
-    // once so the chip reflects an already-paired peer that the firmware
-    // set up before the app attached. Without this, the chip stays
-    // hidden until the user taps Discover or something prints a fresh
-    // GhostLink event.
-    LaunchedEffect(state) {
-        if (state == ConnectionState.Connected) vm.refreshGhostLink()
-    }
 
     Scaffold(
         topBar = {
@@ -85,16 +67,7 @@ fun MainScreen(vm: GhostViewModel) {
                         )
                     }
                 },
-                actions = {
-                    // GhostLink chip (self-hides when the link has never
-                    // been touched this session) and the main connect
-                    // button sit side-by-side in the action strip.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        GhostLinkChip(ghostLink) { ghostLinkPaneOpen = true }
-                        Spacer(Modifier.width(4.dp))
-                        ConnectionButton(state, vm::connect, vm::disconnect)
-                    }
-                },
+                actions = { ConnectionButton(state, vm::connect, vm::disconnect) },
             )
         },
         bottomBar = {
@@ -142,13 +115,9 @@ fun MainScreen(vm: GhostViewModel) {
                 1 -> BleScreen(vm, PaddingValues(0.dp))
                 2 -> WardriveScreen(vm, PaddingValues(0.dp))
                 3 -> PortalScreen(vm, PaddingValues(0.dp))
-                4 -> ShellScreen(vm, PaddingValues(0.dp), onOpenGhostLink = { ghostLinkPaneOpen = true })
+                4 -> ShellScreen(vm, PaddingValues(0.dp))
             }
         }
-    }
-
-    if (ghostLinkPaneOpen) {
-        GhostLinkPane(vm, onDismiss = { ghostLinkPaneOpen = false })
     }
 }
 

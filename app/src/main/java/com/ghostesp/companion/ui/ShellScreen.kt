@@ -27,13 +27,7 @@ import com.ghostesp.companion.vm.GhostViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ShellScreen(
-    vm: GhostViewModel,
-    padding: PaddingValues,
-    // Entry point to the GhostLink pane for users whose chain is idle
-    // (chip is hidden). Wired from MainScreen.
-    onOpenGhostLink: () -> Unit = {},
-) {
+fun ShellScreen(vm: GhostViewModel, padding: PaddingValues) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showFlash by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -60,7 +54,6 @@ fun ShellScreen(
                 ) { Text("BadUSB") }
             }
             OutlinedButton(onClick = { showFlash = true }) { Text("Flash") }
-            OutlinedButton(onClick = onOpenGhostLink) { Text("Link") }
         }
         when (tab) {
             0 -> CommandsScreen(vm, PaddingValues(0.dp), onSent = { tab = 1 })
