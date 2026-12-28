@@ -235,6 +235,27 @@ private fun FlashBody(state: FlashState) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(Modifier.height(10.dp))
+                // Reliable-port guidance. Boards with two USB ports (S3 Lonely
+                // Binary: CH340K UART + native USB-C; C5 Waveshare: CH343P
+                // UART + native USB-C) flash reliably from the UART port but
+                // the native USB-C port often fails mid-write on Android.
+                // The chip re-enumerates when we pulse DTR/RTS to enter ROM,
+                // which fires Android's USB attach dialog and revokes the
+                // in-flight permission; esptool docs call out the same class
+                // of issue for "USB-Serial/JTAG" ports (unstable flashing /
+                // Errno 71). UART bridges are immune because reset happens
+                // inside the bridge and Android never sees a disconnect.
+                Text(
+                    "Reliable port: use the UART port (CH340K / CH343P), not " +
+                        "the native USB-C on the chip. UART bumps to 460800 baud and " +
+                        "the chip never re-enumerates mid-flash; the native USB-C " +
+                        "port on the S3/C5 often fails partway through because " +
+                        "Android revokes USB permission when the chip re-enumerates " +
+                        "into ROM mode.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
             is FlashState.Preparing -> Status(state.message, null)
             is FlashState.Resetting -> Status("Resetting board into ROM download mode...", null)
@@ -263,6 +284,30 @@ private fun FlashBody(state: FlashState) {
                     Text("Failed.", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(4.dp))
                     Text(state.message, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    // When the error looks like a USB-queue failure or a
+                    // ROM-command timeout, both of which are what the native
+                    // USB-C port on the S3/C5 tends to produce once Android
+                    // revokes permission during the chip's re-enumeration,
+                    // point the user at the UART port -- that path works
+                    // reliably and this is the single most common fix.
+                    val m = state.message
+                    val nativeUsbSmell = "rc=-1" in m ||
+                        "Queueing USB" in m ||
+                        "Protocol error" in m ||
+                        "Timed out waiting for 0x3" in m ||
+                        "Timed out waiting for 0x2" in m
+                    if (nativeUsbSmell) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Try the UART port (CH340K / CH343P) instead of the native " +
+                                "USB-C on the chip. The native port's re-enumeration during " +
+                                "ROM entry races Android's USB permission grant and loses " +
+                                "most of the time; the UART bridge handles reset internally " +
+                                "and Android never sees a disconnect.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }
