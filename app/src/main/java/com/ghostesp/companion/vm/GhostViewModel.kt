@@ -147,6 +147,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val parseMode: StateFlow<ParseMode> = _parseMode.asStateFlow()
 
     private var parseTimeoutJob: Job? = null
+    private var parseFlushJob: Job? = null
 
     // BLE state ────────────────────────────────────────────────────────────
     private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(
@@ -633,9 +634,31 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun armParseTimeout() {
+        // Two timers, both reset on every incoming data line:
+        //
+        //   parseFlushJob (600 ms): flush whatever block is still buffered
+        //     into the staged list and push the StateFlow so the UI shows it.
+        //     Short so that a one-shot command ("list -s", "list -a") doesn't
+        //     leave its LAST entry stuck in the buffer waiting for a
+        //     subsequent line to serve as a boundary. 600 ms is well under
+        //     the human "the command is done" threshold and well above the
+        //     inter-packet gap of a chip actively reporting -- during an
+        //     active scansta the timer keeps getting reset, so we only
+        //     actually fire once the chip has gone quiet.
+        //
+        //   parseTimeoutJob (12 s): hard cap that resets the parse mode.
+        //     Prevents stray MACs in later unrelated output from drifting
+        //     into the table after the user has moved on to another
+        //     command. Must stay long because scans can emit sparsely
+        //     (one station every few seconds) and we don't want to leave
+        //     Stations mode mid-scan.
+        parseFlushJob?.cancel()
+        parseFlushJob = viewModelScope.launch {
+            delay(600)
+            flushPendingBlocksForMode(_parseMode.value)
+        }
         parseTimeoutJob?.cancel()
         parseTimeoutJob = viewModelScope.launch {
-            // Hard cap so stray MACs in later output don't drift into the table.
             delay(12_000)
             flushPendingBlocksForMode(_parseMode.value)
             _parseMode.value = ParseMode.None
