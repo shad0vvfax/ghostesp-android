@@ -283,7 +283,14 @@ private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
                     StationRow(
                         station = st,
                         selected = st.index == selected,
-                        onPick = { vm.selectStation(st.index) },
+                        // Tap selected row again to deselect, so there's
+                        // still a way to zero out the pick without a
+                        // separate Clear button (which was misleading --
+                        // it implied multi-select, but firmware's
+                        // select -s is single-station only).
+                        onPick = {
+                            vm.selectStation(if (st.index == selected) null else st.index)
+                        },
                     )
                 }
             }
@@ -291,15 +298,11 @@ private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = { vm.selectStation(null) }, modifier = Modifier.weight(1f)) {
-                Text("Clear")
-            }
             Button(
                 onClick = { vm.trackSelectedStation() },
                 enabled = selected != null,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             ) { Text("tracksta") }
         }
     }
