@@ -94,7 +94,13 @@ fun BleScreen(vm: GhostViewModel, padding: PaddingValues) {
         BlePane(
             vm = vm,
             mode = mode,
-            parsing = running == mode || parseMode.toBleMode() == mode,
+            // Spinner reflects scan intent (Scan / Refresh tapped, not yet
+            // Stopped). The parseMode OR used to help here but it also hid
+            // the spinner when a sparse scan (AirTags, bledetect) went 12 s
+            // without new output, because parseMode self-resets on its
+            // hard cap. _bleScanRunning is only cleared by stopBle, so
+            // this reads "user asked for a scan and hasn't stopped it".
+            parsing = running == mode,
         )
     }
 }

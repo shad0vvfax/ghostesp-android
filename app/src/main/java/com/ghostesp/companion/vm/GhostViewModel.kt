@@ -114,7 +114,24 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // Tolerant block-start: match "[N]" anywhere in a normalized line so a
     // prompt echo that gets concatenated with the first AP header
     // ("ghost> list -a[0] SSID: ...") still fires.
-    private val blockStart = Regex("""\[(\d+)\]\s*(?:SSID|BSSID|MAC|Advertiser|iBeacon|Beacon|Station|White|Found|Hidden)""", RegexOption.IGNORE_CASE)
+    // Block-start detector. Matches any firmware header that begins with
+    // "[N]" followed by either:
+    //   - a known keyword right after the bracket (SSID / Advertiser /
+    //     iBeacon / Beacon / Station / White Flipper / Hidden), OR
+    //   - any text that CONTAINS the word "found"/"Found" (so bledetect's
+    //     "[0] Apple Watch found", airtag_scan's "[0] AirTag Found (Total: 1)"
+    //     and flipper_scan's "[0] White Flipper Found:" all qualify), OR
+    //   - a bare "[N]" header for formats that print the meta fields
+    //     (MAC/RSSI/...) on their own continuation lines.
+    //
+    // The old pattern only matched the first form, so AirTag and
+    // bledetect blocks never started buffering and parseBleBlock never
+    // ran -- the Detected list stayed empty even with results in the
+    // serial log.
+    private val blockStart = Regex(
+        """\[(\d+)\](?:\s*(?:SSID|BSSID|MAC|Advertiser|iBeacon|Beacon|Station|Hidden)|\s+[A-Za-z].*\b[Ff]ound\b|\s*$)""",
+        RegexOption.IGNORE_CASE,
+    )
     // Station-mode blocks must mention Station/STA/MAC. scansta prints a
     // "Known AP BSSIDs for Station Scan" preamble with lines like
     //   [0] BSSID: aa:bb:... , SSID: foo
@@ -798,6 +815,13 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshBle(mode: BleMode) {
+        // Treat refresh the same as scan for UI purposes: both drive the
+        // "scan is active" spinner until the user explicitly stops. The
+        // old code left _bleScanRunning untouched, so a refresh spun the
+        // spinner only while parseMode had fresh output -- once the chip
+        // went quiet for 12 s (the parseMode hard cap) the spinner
+        // vanished even though the user hadn't stopped anything.
+        _bleScanRunning.value = mode
         val (parseMode, cmd) = when (mode) {
             BleMode.Advertisers -> ParseMode.BleAdv to "listadv"
             BleMode.AirTags -> ParseMode.BleAirtags to "list -airtags"
@@ -1353,23 +1377,32 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
             bleBlockDefaultKind = defaultKind
         }
         var changed = false
+        var buffered = false
         for (raw in newLines) {
             val line = raw.trimEnd()
             // Peek: a prompt echo on the same line still contains "[N]".
             if (blockStart.containsMatchIn(line)) {
                 if (flushBleBlock(mode)) changed = true
                 bleBlockLines.add(line)
+                buffered = true
             } else if (bleBlockLines.isNotEmpty()) {
                 // Absorb everything until the next [N] header: blank lines,
                 // "|"-prefixed continuations (MFG / SVC / Name / Quest 2…),
                 // and the "NonConn" wrap-of-header tail.
                 if (bleBlockLines.size < 30) bleBlockLines.add(line)
+                buffered = true
             }
         }
         if (changed) {
             _bleDevices.getValue(mode).value = bleStaging.getValue(mode).values.sortedBy { it.index }
-            armParseTimeout()
         }
+        // Arm the 600 ms flush timer on ANY buffered activity (not only
+        // when a prior block got flushed). bledetect / airtag_scan often
+        // produce a single-block response (one device, header + 3 continuation
+        // lines, then silence) -- without this call the first-and-only
+        // block sat in the buffer indefinitely because no "next [N] header"
+        // ever arrived to flush it.
+        if (buffered) armParseTimeout()
     }
 
     private fun flushBleBlock(mode: BleMode): Boolean {
