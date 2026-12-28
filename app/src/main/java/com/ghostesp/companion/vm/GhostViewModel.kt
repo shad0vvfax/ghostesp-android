@@ -1291,12 +1291,8 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
      *   - "Disconnected from peer."
      */
     private fun feedGhostLinkLines(newLines: List<String>) {
-        // Plain if/else rather than .let { ... continue } -- Kotlin's
-        // "break/continue in inline lambdas" is still experimental and
-        // the builder rejects it by default.
         for (raw in newLines) {
-            val st = GhostParser.parseGhostLinkStatus(raw)
-            if (st != null) {
+            GhostParser.parseGhostLinkStatus(raw)?.let { st ->
                 _ghostLink.update { cur ->
                     cur.copy(
                         state = st,
@@ -1308,14 +1304,12 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 continue
             }
-            val discovered = GhostParser.parseGhostLinkDiscovered(raw)
-            if (discovered != null) {
-                _ghostLink.update { it.copy(discovered = it.discovered + discovered) }
+            GhostParser.parseGhostLinkDiscovered(raw)?.let { name ->
+                _ghostLink.update { it.copy(discovered = it.discovered + name) }
                 continue
             }
-            val connecting = GhostParser.parseGhostLinkConnecting(raw)
-            if (connecting != null) {
-                _ghostLink.update { it.copy(state = GhostLinkState.Handshake, peerName = connecting) }
+            GhostParser.parseGhostLinkConnecting(raw)?.let { name ->
+                _ghostLink.update { it.copy(state = GhostLinkState.Handshake, peerName = name) }
                 continue
             }
             if (GhostParser.isGhostLinkConnectedLine(raw)) {
