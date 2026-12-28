@@ -43,7 +43,11 @@ fun MainScreen(vm: GhostViewModel) {
     val state by vm.state.collectAsState()
     val device by vm.device.collectAsState()
     val detectedChip by vm.detectedChip.collectAsState()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // Default to Shell (index 4) on first launch so the serial terminal
+    // is visible as soon as the chip connects. rememberSaveable keeps
+    // whatever tab the user moved to across config changes and process
+    // death; the default only applies before they have picked one.
+    var tab by rememberSaveable { mutableIntStateOf(4) }
 
     Scaffold(
         topBar = {
