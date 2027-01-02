@@ -65,7 +65,20 @@ fun DetectorsPane(vm: GhostViewModel) {
             active = pineapActive,
             onStart = vm::startPineap,
             onStop = vm::stopPineap,
-            extraAction = null,
+            // Flock has a "Refresh list" that re-fetches the firmware's
+            // cached hits. PineAP detection is pure streaming -- the
+            // firmware emits detections live from the monitor-mode
+            // callback and keeps nothing to re-dump -- so the parallel
+            // affordance is "Clear hits" (wipe what the phone has
+            // accumulated; scan keeps running and fresh hits will
+            // arrive).
+            extraAction = {
+                TextButton(onClick = vm::clearPineapHits) {
+                    Icon(Icons.Default.Refresh, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Clear hits")
+                }
+            },
             detections = pineap,
         )
         if (detections.isNotEmpty()) {

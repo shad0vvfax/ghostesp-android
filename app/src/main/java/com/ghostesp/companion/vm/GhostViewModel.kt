@@ -166,6 +166,18 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private var parseTimeoutJob: Job? = null
     private var parseFlushJob: Job? = null
 
+    // Which Wi-Fi scan the user last kicked off and hasn't stopped yet.
+    //
+    // ParseMode self-resets after 12 s of silence (the hard cap), which
+    // makes it a bad signal for "scan in progress" when the scan runs
+    // for 20/30/60 s and results only land at the end. Track scan intent
+    // explicitly so the spinner in the AP / Station panes stays lit for
+    // the whole scan window -- mirrors the BleMode fix we did earlier.
+    //
+    // Values: null (nothing running), "aps", "stations".
+    private val _wifiScanKind = MutableStateFlow<String?>(null)
+    val wifiScanKind: StateFlow<String?> = _wifiScanKind.asStateFlow()
+
     // BLE state ────────────────────────────────────────────────────────────
     private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(
         BleMode.Advertisers to linkedMapOf(),
@@ -366,41 +378,56 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
 
     fun scanAndListAps(seconds: Int = 10) {
         viewModelScope.launch {
-            // Prime the AP parser BEFORE the scan so that scanap's live
-            // "[0] SSID: ...," blocks are consumed. The follow-up list -a was
-            // dropping [0] because its header line was missing in some
-            // firmware builds.
-            startListing(ParseMode.Aps) {
-                apStaging.clear()
-                apBlockLines.clear()
-                _aps.value = emptyList()
-                nextSynthStationIndex = 0
-                send("scanap $seconds")
+            _wifiScanKind.value = "aps"
+            try {
+                // Prime the AP parser BEFORE the scan so that scanap's live
+                // "[0] SSID: ...," blocks are consumed. The follow-up list -a was
+                // dropping [0] because its header line was missing in some
+                // firmware builds.
+                startListing(ParseMode.Aps) {
+                    apStaging.clear()
+                    apBlockLines.clear()
+                    _aps.value = emptyList()
+                    nextSynthStationIndex = 0
+                    send("scanap $seconds")
+                }
+                delay(seconds * 1000L + 500L)
+                send("list -a")
+            } finally {
+                _wifiScanKind.value = null
             }
-            delay(seconds * 1000L + 500L)
-            send("list -a")
         }
     }
 
     fun scanAndListStations(seconds: Int = 20) {
         viewModelScope.launch {
-            // Prime the station parser BEFORE scansta so the live
-            // "New Station:" blocks are captured; list -s is often incomplete.
-            startListing(ParseMode.Stations) {
-                stationStaging.clear()
-                stationBlockLines.clear()
-                _stations.value = emptyList()
-                nextSynthStationIndex = 0
-                send("scansta")
+            _wifiScanKind.value = "stations"
+            try {
+                // Prime the station parser BEFORE scansta so the live
+                // "New Station:" blocks are captured; list -s is often incomplete.
+                startListing(ParseMode.Stations) {
+                    stationStaging.clear()
+                    stationBlockLines.clear()
+                    _stations.value = emptyList()
+                    nextSynthStationIndex = 0
+                    send("scansta")
+                }
+                delay(seconds * 1000L)
+                send("stopscan")
+                delay(300)
+                send("list -s")
+            } finally {
+                _wifiScanKind.value = null
             }
-            delay(seconds * 1000L)
-            send("stopscan")
-            delay(300)
-            send("list -s")
         }
     }
 
-    fun stopScan() = send("stopscan")
+    fun stopScan() {
+        // Clear scan-intent so the spinner stops even if the firmware's
+        // final "stopscan" ACK echo comes after a parseMode reset.
+        _wifiScanKind.value = null
+        send("stopscan")
+    }
 
     private fun startListing(mode: ParseMode, action: () -> Unit) {
         _parseMode.value = mode
@@ -420,6 +447,25 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun startPineap() { _pineapActive.value = true; send("pineap") }
     fun stopPineap() { send("pineap -s"); _pineapActive.value = false }
+
+    /**
+     * Drop locally-accumulated Pineapple hits without stopping the scan.
+     * Unlike Flock, the firmware has no `pineap -l` / `pineaplist` command
+     * because PineAP detection is pure streaming -- detections are emitted
+     * live from the monitor-mode callback and nothing is cached on the
+     * chip side for re-dump. So the closest equivalent to Flock's
+     * "Refresh list" (which re-fetches the cached list) is to wipe the
+     * phone-side accumulator and let fresh hits arrive; this gives the
+     * two cards parallel affordances even though the semantics differ.
+     */
+    fun clearPineapHits() {
+        val kept = wifiDetMap.values.filter { it.kind != com.ghostesp.companion.data.WifiDetectionKind.Pineap }
+        wifiDetMap.clear()
+        for (d in kept) wifiDetMap[d.id] = d
+        _wifiDetections.value = wifiDetMap.values.toList()
+        pineapBlock = null
+    }
+
     fun clearWifiDetections() {
         wifiDetMap.clear()
         _wifiDetections.value = emptyList()

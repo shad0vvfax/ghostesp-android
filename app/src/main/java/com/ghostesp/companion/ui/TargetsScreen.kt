@@ -102,9 +102,14 @@ fun TargetsScreen(vm: GhostViewModel, padding: PaddingValues) {
             accept = setOf(TrackingKind.WifiAp, TrackingKind.WifiStation),
         )
 
+        // Spinner-driver: use scan-intent (wifiScanKind) OR parse-mode, so
+        // the indicator stays lit through a long scan window even after
+        // parseMode hits its 12 s silence cap waiting for `list -a` / `list
+        // -s` results to arrive at the tail end of the scan.
+        val wifiScanKind by vm.wifiScanKind.collectAsState()
         when (tabIndex) {
-            0 -> ApPane(vm, parseMode == ParseMode.Aps)
-            1 -> StationPane(vm, parseMode == ParseMode.Stations)
+            0 -> ApPane(vm, parseMode == ParseMode.Aps || wifiScanKind == "aps")
+            1 -> StationPane(vm, parseMode == ParseMode.Stations || wifiScanKind == "stations")
             2 -> DetectorsPane(vm)
         }
     }
