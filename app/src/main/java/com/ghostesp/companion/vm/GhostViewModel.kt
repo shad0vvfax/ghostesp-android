@@ -25,6 +25,7 @@ import com.ghostesp.companion.flash.EspRomFlasher
 import com.ghostesp.companion.flash.FlashState
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +178,46 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // Values: null (nothing running), "aps", "stations".
     private val _wifiScanKind = MutableStateFlow<String?>(null)
     val wifiScanKind: StateFlow<String?> = _wifiScanKind.asStateFlow()
+
+    /**
+     * Human-readable labels for every scan currently in flight across the
+     * whole app. Used by the top-bar "something is running" indicator so
+     * the user can see scan activity without having to pop back into the
+     * Terminal or the originating tab. Derived so it stays in sync with
+     * every underlying state flow; the board LED only reports the Wi-Fi
+     * AP scan (firmware limitation), and tab-local spinners only show on
+     * the scan's own tab, so this is the one place the user can reliably
+     * see "yes, the board is doing something". The list is ordered roughly
+     * by how likely each scan is to be running ambient-long (detectors and
+     * wardrive on top, transient scans below).
+     */
+    val activeScans: StateFlow<List<String>> = combine(
+        _wifiScanKind,
+        _bleScanRunning,
+        _flockActive,
+        _pineapActive,
+        _wardrivingActive,
+    ) { arr ->
+        val wifi = arr[0] as String?
+        val ble = arr[1] as BleMode?
+        val flock = arr[2] as Boolean
+        val pineap = arr[3] as Boolean
+        val wardrive = arr[4] as Boolean
+        buildList {
+            if (wardrive) add("Wardrive")
+            if (flock) add("Flock")
+            if (pineap) add("Pineap")
+            when (wifi) {
+                "aps" -> add("Wi-Fi APs")
+                "stations" -> add("Wi-Fi stations")
+            }
+            ble?.let { add("BLE ${it.name}") }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList(),
+    )
 
     // BLE state ────────────────────────────────────────────────────────────
     private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(

@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.GpsFixed
@@ -43,6 +46,7 @@ fun MainScreen(vm: GhostViewModel) {
     val state by vm.state.collectAsState()
     val device by vm.device.collectAsState()
     val detectedChip by vm.detectedChip.collectAsState()
+    val activeScans by vm.activeScans.collectAsState()
     // Default to Shell (index 4) on first launch so the serial terminal
     // is visible as soon as the chip connects. rememberSaveable keeps
     // whatever tab the user moved to across config changes and process
@@ -67,7 +71,33 @@ fun MainScreen(vm: GhostViewModel) {
                         )
                     }
                 },
-                actions = { ConnectionButton(state, vm::connect, vm::disconnect) },
+                actions = {
+                    // Global "something is scanning" indicator. Shows
+                    // whenever ANY scan is in flight anywhere in the app
+                    // (Wi-Fi AP, Wi-Fi station, BLE, Flock, Pineap,
+                    // wardrive), with a short label naming what's
+                    // running, so the user doesn't have to hop back to
+                    // the originating tab or to the Terminal to confirm
+                    // activity. The board LED only tracks Wi-Fi AP
+                    // scans, so this is the one reliable scan-activity
+                    // signal the UI has.
+                    if (activeScans.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = activeScans.joinToString(", "),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                    }
+                    ConnectionButton(state, vm::connect, vm::disconnect)
+                },
             )
         },
         bottomBar = {
