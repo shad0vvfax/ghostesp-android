@@ -178,41 +178,10 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     // Values: null (nothing running), "aps", "stations".
     private val _wifiScanKind = MutableStateFlow<String?>(null)
     val wifiScanKind: StateFlow<String?> = _wifiScanKind.asStateFlow()
-
-    /**
-     * Human-readable labels for every scan currently in flight across the
-     * whole app. Used by the top-bar "something is running" indicator so
-     * the user can see scan activity without having to pop back into the
-     * Terminal or the originating tab. Derived so it stays in sync with
-     * every underlying state flow; the board LED only reports the Wi-Fi
-     * AP scan (firmware limitation), and tab-local spinners only show on
-     * the scan's own tab, so this is the one place the user can reliably
-     * see "yes, the board is doing something". The list is ordered roughly
-     * by how likely each scan is to be running ambient-long (detectors and
-     * wardrive on top, transient scans below).
-     */
-    val activeScans: StateFlow<List<String>> = combine(
-        _wifiScanKind,
-        _bleScanRunning,
-        _flockActive,
-        _pineapActive,
-        _wardrivingActive,
-    ) { wifi, ble, flock, pineap, wardrive ->
-        buildList {
-            if (wardrive) add("Wardrive")
-            if (flock) add("Flock")
-            if (pineap) add("Pineap")
-            when (wifi) {
-                "aps" -> add("Wi-Fi APs")
-                "stations" -> add("Wi-Fi stations")
-            }
-            ble?.let { add("BLE ${it.name}") }
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = emptyList(),
-    )
+    // activeScans is declared after _bleScanRunning / _flockActive /
+    // _pineapActive / _wardrivingActive further below -- Kotlin needs
+    // every referenced property to already be initialized when a
+    // val's initializer runs.
 
     // BLE state ────────────────────────────────────────────────────────────
     private val bleStaging: MutableMap<BleMode, MutableMap<Int, BleDevice>> = mutableMapOf(
@@ -264,6 +233,37 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     val flockActive: StateFlow<Boolean> = _flockActive.asStateFlow()
     private val _pineapActive = MutableStateFlow(false)
     val pineapActive: StateFlow<Boolean> = _pineapActive.asStateFlow()
+
+    /**
+     * Human-readable labels for every scan currently in flight across the
+     * whole app. Drives the top-bar "something is running" indicator so
+     * the user can see scan activity from any tab (the board LED only
+     * reports the Wi-Fi AP scan, and tab-local spinners only appear on
+     * the scan's own tab). Declared here rather than next to
+     * _wifiScanKind because it depends on every flow below it.
+     */
+    val activeScans: StateFlow<List<String>> = combine(
+        _wifiScanKind,
+        _bleScanRunning,
+        _flockActive,
+        _pineapActive,
+        _wardrivingActive,
+    ) { wifi, ble, flock, pineap, wardrive ->
+        buildList {
+            if (wardrive) add("Wardrive")
+            if (flock) add("Flock")
+            if (pineap) add("Pineap")
+            when (wifi) {
+                "aps" -> add("Wi-Fi APs")
+                "stations" -> add("Wi-Fi stations")
+            }
+            ble?.let { add("BLE ${it.name}") }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList(),
+    )
     private val wifiDetMap = linkedMapOf<String, com.ghostesp.companion.data.WifiDetection>()
     private val _wifiDetections = MutableStateFlow<List<com.ghostesp.companion.data.WifiDetection>>(emptyList())
     val wifiDetections: StateFlow<List<com.ghostesp.companion.data.WifiDetection>> = _wifiDetections.asStateFlow()
