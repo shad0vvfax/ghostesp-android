@@ -436,6 +436,16 @@ private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onS
     // gets the extra room: outer Column 8dp -> 4dp, label padding
     // 6dp -> 2dp, FlowRow gets a 2dp vertical gap so chip rows sit
     // closer together when the flow wraps.
+    //
+    // The previous FlowRow change alone didn't look any tighter on
+    // device: Material 3 enforces a 48 dp minimum touch target on
+    // every interactive component, which wraps each 32 dp chip with
+    // ~8 dp of transparent padding on every side. That invisible
+    // padding was what the user was actually seeing between rows.
+    // Opt out of the enforcement just for this bar via
+    // LocalMinimumInteractiveComponentSize = Dp.Unspecified so chips
+    // sit at their natural height and the verticalArrangement's 2 dp
+    // gap is what the user sees.
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
@@ -445,6 +455,9 @@ private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onS
             style = MaterialTheme.typography.labelLarge,
             modifier = Modifier.padding(vertical = 2.dp),
         )
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified,
+        ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -477,6 +490,7 @@ private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onS
                 border = null,
             )
         }
+        }  // CompositionLocalProvider
     }
 }
 
