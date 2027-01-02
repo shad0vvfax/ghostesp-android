@@ -234,36 +234,8 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val _pineapActive = MutableStateFlow(false)
     val pineapActive: StateFlow<Boolean> = _pineapActive.asStateFlow()
 
-    /**
-     * Human-readable labels for every scan currently in flight across the
-     * whole app. Drives the top-bar "something is running" indicator so
-     * the user can see scan activity from any tab (the board LED only
-     * reports the Wi-Fi AP scan, and tab-local spinners only appear on
-     * the scan's own tab). Declared here rather than next to
-     * _wifiScanKind because it depends on every flow below it.
-     */
-    val activeScans: StateFlow<List<String>> = combine(
-        _wifiScanKind,
-        _bleScanRunning,
-        _flockActive,
-        _pineapActive,
-        _wardrivingActive,
-    ) { wifi, ble, flock, pineap, wardrive ->
-        buildList {
-            if (wardrive) add("Wardrive")
-            if (flock) add("Flock")
-            if (pineap) add("Pineap")
-            when (wifi) {
-                "aps" -> add("Wi-Fi APs")
-                "stations" -> add("Wi-Fi stations")
-            }
-            ble?.let { add("BLE ${it.name}") }
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = emptyList(),
-    )
+    // activeScans is declared further below, after the Karma flows, so
+    // it can combine every underlying scan state.
     private val wifiDetMap = linkedMapOf<String, com.ghostesp.companion.data.WifiDetection>()
     private val _wifiDetections = MutableStateFlow<List<com.ghostesp.companion.data.WifiDetection>>(emptyList())
     val wifiDetections: StateFlow<List<com.ghostesp.companion.data.WifiDetection>> = _wifiDetections.asStateFlow()
@@ -279,6 +251,53 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
     private val _karmaStatus = MutableStateFlow<String?>(null)
     val karmaStatus: StateFlow<String?> = _karmaStatus.asStateFlow()
     private var karmaProbeJob: Job? = null
+
+    /**
+     * Human-readable labels for every scan currently in flight across the
+     * whole app. Drives the top-bar "something is running" indicator --
+     * the one place the user can tell from any tab that the board is
+     * doing something. Per-tab spinners were removed in favour of this
+     * single source of truth (the board LED only reflects the Wi-Fi AP
+     * scan, so without this there was no consistent way to see activity
+     * from, say, the BadUSB or Terminal tabs). Ordered roughly by how
+     * ambient-long each scan tends to run.
+     */
+    val activeScans: StateFlow<List<String>> = combine(
+        listOf(
+            _wifiScanKind,
+            _bleScanRunning,
+            _flockActive,
+            _pineapActive,
+            _wardrivingActive,
+            _karmaActive,
+            _karmaListening,
+        )
+    ) { arr ->
+        val wifi = arr[0] as String?
+        val ble = arr[1] as BleMode?
+        val flock = arr[2] as Boolean
+        val pineap = arr[3] as Boolean
+        val wardrive = arr[4] as Boolean
+        val karma = arr[5] as Boolean
+        val karmaListen = arr[6] as Boolean
+        buildList {
+            if (wardrive) add("Wardrive")
+            if (flock) add("Flock")
+            if (pineap) add("Pineap")
+            if (karma) add("Karma")
+            if (karmaListen) add("Karma probes")
+            when (wifi) {
+                "aps" -> add("Wi-Fi APs")
+                "stations" -> add("Wi-Fi stations")
+            }
+            ble?.let { add("BLE ${it.name}") }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList(),
+    )
+
     // Line-by-line pineap block accumulator (block spans 4 lines).
     private var pineapBlock: PineapBlock? = null
     private data class PineapBlock(var mac: String? = null, var ch: Int? = null, var rssi: Int? = null, var ssids: String? = null)

@@ -14,10 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -115,14 +113,10 @@ private fun DetectorCard(
                     )
                 }
                 if (active) {
-                    // Inline spinner matches the per-tab scan indicators on
-                    // the Wi-Fi / BLE / Shell tabs so detector activity is
-                    // visually consistent, not just called out in text.
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(Modifier.width(8.dp))
+                    // Card spinner removed; the top-bar `activeScans`
+                    // indicator is the single source of truth. The
+                    // button's "Start" -> "Stop" swap is enough local
+                    // signal that this detector is running.
                     OutlinedButton(onClick = onStop) {
                         Icon(Icons.Default.Stop, contentDescription = null)
                         Spacer(Modifier.width(4.dp))

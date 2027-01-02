@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -149,12 +148,7 @@ private fun ApPane(vm: GhostViewModel, parsing: Boolean) {
                 Text("Stop", maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.weight(1f))
-            if (parsing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            }
+            // Per-tab scan spinner removed; see the top-bar indicator.
         }
 
         FlowRow(
@@ -268,12 +262,7 @@ private fun StationPane(vm: GhostViewModel, parsing: Boolean) {
                 Text("Stop", maxLines = 1, softWrap = false)
             }
             Spacer(Modifier.weight(1f))
-            if (parsing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            }
+            // Per-tab scan spinner removed; see the top-bar indicator.
         }
 
         LazyColumn(
