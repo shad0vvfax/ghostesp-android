@@ -432,17 +432,22 @@ private fun AttackBar(hasSelection: Boolean, onAttack: (WifiAttack) -> Unit, onS
             android.widget.Toast.LENGTH_SHORT,
         ).show()
     }
+    // Tighten vertical padding so the AP results list above this bar
+    // gets the extra room: outer Column 8dp -> 4dp, label padding
+    // 6dp -> 2dp, FlowRow gets a 2dp vertical gap so chip rows sit
+    // closer together when the flow wraps.
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         HorizontalDivider()
         Text(
             text = "Attacks",
             style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.padding(vertical = 6.dp),
+            modifier = Modifier.padding(vertical = 2.dp),
         )
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             WifiAttack.entries.forEach { atk ->

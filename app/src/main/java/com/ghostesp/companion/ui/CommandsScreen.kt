@@ -17,14 +17,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+// FilterChip removed with the old FlowRow-based category picker; the
+// dropdown uses DropdownMenuItem + OutlinedButton instead.
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -111,24 +116,33 @@ fun CommandsScreen(vm: GhostViewModel, padding: PaddingValues, onSent: () -> Uni
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CategoryRow(current: Category?, onPick: (Category?) -> Unit) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        FilterChip(
-            selected = current == null,
-            onClick = { onPick(null) },
-            label = { Text("All") },
-        )
-        Category.entries.forEach { c ->
-            FilterChip(
-                selected = current == c,
-                onClick = { onPick(c) },
-                label = { Text(c.label) },
+    // Previously a FlowRow of ~12 FilterChips that ate ~8 rows of
+    // vertical space and pushed the command list far below the fold.
+    // Collapsed to a single OutlinedButton that opens a DropdownMenu;
+    // the list grows instead of the category picker.
+    var open by remember { mutableStateOf(false) }
+    val label = current?.label ?: "All categories"
+    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+        OutlinedButton(
+            onClick = { open = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(label, modifier = Modifier.weight(1f))
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("All categories") },
+                onClick = { onPick(null); open = false },
             )
+            Category.entries.forEach { c ->
+                DropdownMenuItem(
+                    text = { Text(c.label) },
+                    onClick = { onPick(c); open = false },
+                )
+            }
         }
     }
 }
