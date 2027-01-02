@@ -197,12 +197,7 @@ class GhostViewModel(app: Application) : AndroidViewModel(app) {
         _flockActive,
         _pineapActive,
         _wardrivingActive,
-    ) { arr ->
-        val wifi = arr[0] as String?
-        val ble = arr[1] as BleMode?
-        val flock = arr[2] as Boolean
-        val pineap = arr[3] as Boolean
-        val wardrive = arr[4] as Boolean
+    ) { wifi, ble, flock, pineap, wardrive ->
         buildList {
             if (wardrive) add("Wardrive")
             if (flock) add("Flock")
